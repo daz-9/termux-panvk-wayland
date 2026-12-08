@@ -64,10 +64,15 @@ jobs:
             libclang-22-dev libclc-22-dev libdrm-dev libelf-dev libexpat1-dev \
             libllvmspirvlib-22-dev llvm-22-dev ninja-build patch patchelf \
             pkg-config python3-mako python3-pip python3-yaml \
-            spirv-tools tar xz-utils zlib1g-dev \
+            spirv-headers spirv-tools tar xz-utils zlib1g-dev \
             libx11-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
             libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
             libxcb-xfixes0-dev libxshmfence-dev x11proto-dev
+          for opt_pkg in libspirv-tools-dev spirv-tools-dev libclang-cpp22-dev libpolly-22-dev; do
+            if apt-cache show "$opt_pkg" >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends "$opt_pkg"
+            fi
+          done
           sudo ln -sf /usr/bin/llvm-config-22 /usr/local/bin/llvm-config
           sudo python3 -m pip install --break-system-packages "meson>=1.4"
           if ! command -v glslang >/dev/null 2>&1 && command -v glslangValidator >/dev/null 2>&1; then
