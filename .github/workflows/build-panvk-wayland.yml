@@ -112,7 +112,7 @@ jobs:
           git clone --depth 1 --branch "${PANVK_REF}" "${PANVK_REPO}" /tmp/build-src/panvk
           cd /tmp/build-src/panvk
           ./scripts/fetch-mesa.sh
-          ./scripts/prepare-rc5-tree.sh --mesa work/mesa
+          sh ./scripts/prepare-rc5-tree.sh --mesa work/mesa
           for p in "$GITHUB_WORKSPACE"/patches/panvk/*.patch; do
             [ -e "$p" ] || continue
             echo "Applying local patch $(basename "$p")"
