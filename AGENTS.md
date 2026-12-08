@@ -90,3 +90,17 @@ Termux:GUI HardwareBufferSurfaceView -> Android SurfaceFlinger (zero-copy)
   - Implement `VK_ANDROID_external_memory_android_hardware_buffer` swapchain import + fence sync in the `termuxgui` backend for `wlroots`'s Vulkan renderer.
 - [ ] **M4 — End-to-End Client Benchmarks**
   - Test `vkcube-wayland`, `foot`, and `QSG_RHI_BACKEND=vulkan` Quickshell against `sway --renderer=vulkan` and compare GPU %, CPU %, RSS, and frame pacing against `swayfx --native-egl`.
+
+---
+
+## 6. CI Bring-Up Findings (2026-12-08)
+
+All five GitHub Actions bring-up runs (`48130971459` → `48139331730`) converged to **`[1189/1190]` objects compiled cleanly** with `-Dplatforms=android,x11,wayland` and `-Dpanfrost-kmds=kbase` (`VK_USE_PLATFORM_WAYLAND_KHR`, `VK_USE_PLATFORM_XCB_KHR`, `VK_USE_PLATFORM_ANDROID_KHR` all active):
+
+1. **Runner LLVM version**: GitHub's `ubuntu-latest` (Ubuntu 26.04 `resolute`) preinstalls LLVM 22, so host tools require `llvm-22-dev`, `libclang-22-dev`, `libclc-22-dev`, `libllvmspirvlib-22-dev`, `spirv-headers`, `spirv-tools`, and `libx11-xcb-dev`.
+2. **Upstream PanVK tree preparation**: `zenithblue-oss/panvk-kbase-android` tag `panvk-kbase-v26.3.1` requires `sh ./scripts/prepare-rc5-tree.sh --mesa work/mesa` (not `apply-patches.sh`) to apply the full universal v6–v14 patch series including `jm-v7-wip` (Mali-G68 v9 JM + `gs_bo_pool`).
+3. **Final remaining link error at `[1190/1190]` (Run `48139331730`)**:
+   - `ld.lld: error: undefined symbol: libandroid_shmat / libandroid_shmdt / libandroid_shmctl` referenced by `src/x11/x11_display.c` and `src/vulkan/wsi/wsi_common_x11.c`.
+   - **Root cause**: Termux's `<sys/shm.h>` (pulled in via `-I$TERMUX_PREFIX/include`) redirects SysV SHM calls to `libandroid-shmem.so`, which is already extracted into the sysroot by `fetch-termux-sysroot.py` but not yet passed to the linker.
+   - **Next 1-line fix (first thing next session)**: Add `'-landroid-shmem'` to `c_link_args` and `cpp_link_args` in `.github/workflows/build-panvk-wayland.yml` (and verify `libandroid-shmem.so` is in `NEEDED` / present on Termux).
+
