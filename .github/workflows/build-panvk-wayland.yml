@@ -173,8 +173,8 @@ jobs:
               "\n[built-in options]\n"
               f"c_args = ['-I{x11inc}', '-I{tprefix}/include']\n"
               f"cpp_args = ['-I{x11inc}', '-I{tprefix}/include']\n"
-              f"c_link_args = ['-L{tprefix}/lib', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
-              f"cpp_link_args = ['-static-libstdc++', '-L{tprefix}/lib', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
+              f"c_link_args = ['-L{tprefix}/lib', '-landroid-shmem', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
+              f"cpp_link_args = ['-static-libstdc++', '-L{tprefix}/lib', '-landroid-shmem', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
           )
           open(p, "w").write(txt)
           PY
