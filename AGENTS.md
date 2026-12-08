@@ -80,9 +80,9 @@ Termux:GUI HardwareBufferSurfaceView -> Android SurfaceFlinger (zero-copy)
 
 ## 5. Milestone Roadmap
 
-- [ ] **M1 — PanVK kbase with `VK_KHR_wayland_surface` (GitHub Actions)**
-  - Cross-compile `zenithblue-oss/panvk-kbase-android` with `-Dplatforms=x11,wayland` in `.github/workflows/build-panvk-wayland.yml`.
-  - Install artifact on tablet via `scripts/install-panvk-wayland.sh` and verify `VK_KHR_wayland_surface` appears in `vulkaninfo --summary`.
+- [x] **M1 — PanVK kbase with `VK_KHR_wayland_surface` (GitHub Actions)**
+  - Cross-compiled `zenithblue-oss/panvk-kbase-android` with `-Dplatforms=android,x11,wayland` in `.github/workflows/build-panvk-wayland.yml` (Run `48189263780`).
+  - Installed artifact on tablet and verified `VK_KHR_wayland_surface` (rev 6) and `VK_KHR_xcb_surface` (rev 6) on `Mali-G68 MC5` (`Mesa 26.3.0-devel`, API `1.3.363`) in `vulkaninfo --summary`.
 - [ ] **M2 — `wlroots 0.20` (`-Drenderers=vulkan,gles2`) + `sway` CI build**
   - Port the `termuxgui` backend patches from `daz-9/termux-swayfx-panvk` into `patches/wlroots/`.
   - Enable `zwp_linux_dmabuf_v1` with `DRM_FORMAT_MOD_LINEAR` on the Vulkan renderer.
@@ -99,8 +99,7 @@ All five GitHub Actions bring-up runs (`48130971459` → `48139331730`) converge
 
 1. **Runner LLVM version**: GitHub's `ubuntu-latest` (Ubuntu 26.04 `resolute`) preinstalls LLVM 22, so host tools require `llvm-22-dev`, `libclang-22-dev`, `libclc-22-dev`, `libllvmspirvlib-22-dev`, `spirv-headers`, `spirv-tools`, and `libx11-xcb-dev`.
 2. **Upstream PanVK tree preparation**: `zenithblue-oss/panvk-kbase-android` tag `panvk-kbase-v26.3.1` requires `sh ./scripts/prepare-rc5-tree.sh --mesa work/mesa` (not `apply-patches.sh`) to apply the full universal v6–v14 patch series including `jm-v7-wip` (Mali-G68 v9 JM + `gs_bo_pool`).
-3. **Final remaining link error at `[1190/1190]` (Run `48139331730`)**:
-   - `ld.lld: error: undefined symbol: libandroid_shmat / libandroid_shmdt / libandroid_shmctl` referenced by `src/x11/x11_display.c` and `src/vulkan/wsi/wsi_common_x11.c`.
-   - **Root cause**: Termux's `<sys/shm.h>` (pulled in via `-I$TERMUX_PREFIX/include`) redirects SysV SHM calls to `libandroid-shmem.so`, which is already extracted into the sysroot by `fetch-termux-sysroot.py` but not yet passed to the linker.
-   - **Next 1-line fix (first thing next session)**: Add `'-landroid-shmem'` to `c_link_args` and `cpp_link_args` in `.github/workflows/build-panvk-wayland.yml` (and verify `libandroid-shmem.so` is in `NEEDED` / present on Termux).
+3. **Resolved link error at `[1190/1190]` (Run `48189263780` — green)**:
+   - Added `'-landroid-shmem'` to `c_link_args` and `cpp_link_args` in `.github/workflows/build-panvk-wayland.yml` to satisfy Termux's `<sys/shm.h>` (`libandroid_shmat`/`shmdt`/`shmctl`).
+   - Run `48189263780` succeeded in 10m39s; installed on-device and verified `VK_KHR_wayland_surface` (rev 6) + `VK_KHR_xcb_surface` (rev 6) on `Mali-G68 MC5`.
 
