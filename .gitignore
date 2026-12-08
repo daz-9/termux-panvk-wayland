@@ -1,0 +1,9 @@
+dist/
+build/
+__pycache__/
+*.pyc
+*.tar.gz
+*.deb
+*.so
+*.o
+.DS_Store

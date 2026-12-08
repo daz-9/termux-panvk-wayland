@@ -1,0 +1,249 @@
+name: Build & Release PanVK Wayland (Termux ARM64)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  release:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      panvk_ref:
+        description: "Git ref/tag of zenithblue-oss/panvk-kbase-android"
+        required: false
+        default: "main"
+      profile:
+        description: "panvk-kbase-android profile (e.g. g615-v11-csf, g57-v9-jm)"
+        required: false
+        default: "g615-v11-csf"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint Scripts & Python Helper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Check shell scripts & Python helper
+        run: |
+          bash -n scripts/install-panvk-wayland.sh
+          shellcheck -S warning scripts/install-panvk-wayland.sh
+          python3 -m py_compile scripts/ci/fetch-termux-sysroot.py
+
+  build-panvk-wayland:
+    name: Cross-Compile PanVK kbase (android + x11 + wayland WSI, Termux aarch64)
+    needs: lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PANVK_REPO: "https://github.com/zenithblue-oss/panvk-kbase-android.git"
+      PANVK_REF: ${{ github.event.inputs.panvk_ref || 'main' }}
+      PANVK_PROFILE: ${{ github.event.inputs.profile || 'g615-v11-csf' }}
+      ANDROID_API: "29"
+      WAYLAND_SCANNER_VER: "1.24.0"
+      TERMUX_PREFIX: "/data/data/com.termux/files/usr"
+      TERMUX_LOCAL: "/data/data/com.termux/files/home/.local"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools & LLVM/CLC deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bison bzip2 cmake curl dpkg file flex git glslang-tools \
+            libclang-dev libclc-dev libdrm-dev libelf-dev libexpat1-dev \
+            libllvmspirvlib-dev llvm-dev ninja-build patch patchelf \
+            pkg-config python3-mako python3-pip python3-yaml \
+            spirv-tools tar xz-utils zlib1g-dev \
+            libx11-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
+            libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
+            libxcb-xfixes0-dev libxshmfence-dev x11proto-dev
+          sudo python3 -m pip install --break-system-packages "meson>=1.4"
+          if ! command -v glslang >/dev/null 2>&1 && command -v glslangValidator >/dev/null 2>&1; then
+            sudo ln -sf "$(command -v glslangValidator)" /usr/local/bin/glslang
+          fi
+
+      - name: Build native wayland-scanner >= 1.24
+        run: |
+          mkdir -p /tmp/wl-scanner
+          curl -fL --retry 3 \
+            "https://gitlab.freedesktop.org/wayland/wayland/-/releases/${WAYLAND_SCANNER_VER}/downloads/wayland-${WAYLAND_SCANNER_VER}.tar.xz" \
+            -o /tmp/wl-scanner/wayland.tar.xz
+          tar -xJf /tmp/wl-scanner/wayland.tar.xz -C /tmp/wl-scanner
+          meson setup /tmp/wl-scanner/build "/tmp/wl-scanner/wayland-${WAYLAND_SCANNER_VER}" \
+            --prefix=/usr/local \
+            -Dlibraries=false \
+            -Ddocumentation=false \
+            -Dtests=false \
+            -Ddtd_validation=false
+          ninja -C /tmp/wl-scanner/build
+          sudo ninja -C /tmp/wl-scanner/build install
+          /usr/local/bin/wayland-scanner --version
+
+      - name: Fetch Termux aarch64 sysroot (Wayland + X11 + Vulkan headers/libs)
+        run: |
+          sudo mkdir -p "${TERMUX_PREFIX}" "${TERMUX_LOCAL}/lib/pkgconfig" "${TERMUX_LOCAL}/bin"
+          sudo python3 scripts/ci/fetch-termux-sysroot.py /
+          sudo chown -R "$(id -u):$(id -g)" /data
+          printf 'INPUT(-lc)\n' > "${TERMUX_PREFIX}/lib/librt.so"
+          printf 'INPUT(-lc)\n' > "${TERMUX_PREFIX}/lib/libpthread.so"
+
+      - name: Checkout panvk-kbase-android & fetch pinned Mesa
+        run: |
+          mkdir -p /tmp/build-src
+          git clone --depth 1 --branch "${PANVK_REF}" "${PANVK_REPO}" /tmp/build-src/panvk
+          cd /tmp/build-src/panvk
+          ./scripts/fetch-mesa.sh
+          ./scripts/apply-patches.sh --profile "${PANVK_PROFILE}"
+          for p in "$GITHUB_WORKSPACE"/patches/panvk/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Applying local patch $(basename "$p")"
+            patch -d /tmp/build-src/panvk/work/mesa -p1 < "$p"
+          done
+
+      - name: Restore host codegen tools cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/host-tools-cache
+          key: host-tools-${{ hashFiles('/tmp/build-src/panvk/sources.lock') }}
+
+      - name: Build host tools & Android NDK deps
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n1)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          echo "NDK_DIR=$NDK_DIR" >> "$GITHUB_ENV"
+
+          cd /tmp/build-src/panvk
+          PANVK_HOST_TOOLS_CACHE=/tmp/host-tools-cache \
+            ./scripts/bootstrap-host-tools.sh --mesa work/mesa --out build/host-tools
+          ./scripts/build-android-deps.sh --api "${ANDROID_API}" --ndk "$NDK_DIR"
+          ./scripts/prepare-x11-headers.sh work/android-deps-x11
+
+      - name: Cross-compile libvulkan_panfrost.so (android + x11 + wayland WSI)
+        run: |
+          cd /tmp/build-src/panvk
+          NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="$PWD/build/host-tools/bin:$NDK_BIN:/usr/local/bin:$PATH"
+
+          CC_TRIPLE="aarch64-linux-android${ANDROID_API}-clang"
+          BDIR="$PWD/build/android-wayland"
+          mkdir -p "$BDIR"
+
+          sed "s/aarch64-linux-android[0-9]*-clang/$CC_TRIPLE/g" meson/android-aarch64.ini > "$BDIR.cross.ini"
+
+          DEPS_PCDIR="$PWD/work/android-deps/lib/pkgconfig"
+          X11_PCDIR="$PWD/work/android-deps-x11/lib/pkgconfig"
+          TERMUX_PCDIR="${TERMUX_PREFIX}/lib/pkgconfig"
+          TERMUX_SHARE_PCDIR="${TERMUX_PREFIX}/share/pkgconfig"
+
+          python3 - "$BDIR.cross.ini" "$DEPS_PCDIR" "$X11_PCDIR" "$TERMUX_PCDIR" "$TERMUX_SHARE_PCDIR" "${TERMUX_PREFIX}" <<'PY'
+          import sys
+          p, d, x, tlib, tshare, tprefix = sys.argv[1:7]
+          txt = open(p).read()
+          if "[binaries]" in txt and "wayland-scanner" not in txt:
+              txt = txt.replace("[binaries]", "[binaries]\nwayland-scanner = '/usr/local/bin/wayland-scanner'", 1)
+          line = f"pkg_config_libdir = ['{d}', '{x}', '{tlib}', '{tshare}']\n"
+          assert "[properties]" in txt
+          txt = txt.replace("[properties]", "[properties]\n" + line, 1)
+          txt += (
+              "\n[built-in options]\n"
+              f"c_link_args = ['-L{tprefix}/lib', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
+              f"cpp_link_args = ['-static-libstdc++', '-L{tprefix}/lib', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
+          )
+          open(p, "w").write(txt)
+          PY
+
+          cat "$BDIR.cross.ini"
+
+          meson setup "$BDIR" "$PWD/work/mesa" \
+            --cross-file "$BDIR.cross.ini" \
+            -Dbuildtype=release \
+            -Dplatforms=android,x11,wayland \
+            -Dandroid-stub=true \
+            -Dandroid-strict=false \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=panfrost \
+            -Dpanfrost-kmds=kbase \
+            -Dmesa-clc=system \
+            -Dprecomp-compiler=system \
+            -Dxlib-lease=disabled \
+            -Degl=disabled \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
+            -Dopengl=false \
+            -Dglx=disabled \
+            -Dgbm=disabled \
+            -Dlibunwind=disabled \
+            -Dzstd=disabled
+
+          ninja -j"$(nproc)" -C "$BDIR"
+
+          SO="$(find "$BDIR" -name 'libvulkan_panfrost.so' | head -n1)"
+          if [ -z "$SO" ]; then
+            echo "[-] libvulkan_panfrost.so not produced" >&2
+            exit 1
+          fi
+          "$NDK_BIN/llvm-strip" "$SO"
+
+          mkdir -p "$GITHUB_WORKSPACE/dist/pkg/lib" "$GITHUB_WORKSPACE/dist/pkg/share/vulkan/icd.d"
+          install -m 0755 "$SO" "$GITHUB_WORKSPACE/dist/pkg/lib/libvulkan_panfrost.so"
+
+      - name: Verify ARM64 ELF, Wayland WSI, & package release tarball
+        run: |
+          LIB="dist/pkg/lib/libvulkan_panfrost.so"
+          file "$LIB"
+          file "$LIB" | grep -q "ARM aarch64"
+          readelf -d "$LIB" | grep -E 'NEEDED|RUNPATH|RPATH'
+          strings "$LIB" | grep -q "VK_KHR_wayland_surface"
+          echo "[+] Confirmed VK_KHR_wayland_surface present in $LIB"
+          strings "$LIB" | grep -q "VK_KHR_xcb_surface"
+          echo "[+] Confirmed VK_KHR_xcb_surface present in $LIB"
+
+          patchelf --set-rpath "${TERMUX_PREFIX}/lib/panvk-wsi:${TERMUX_PREFIX}/lib" "$LIB"
+          cat > dist/pkg/share/vulkan/icd.d/panfrost_icd.aarch64.json <<EOF
+          {
+              "ICD": {
+                  "api_version": "1.3.0",
+                  "library_path": "${TERMUX_PREFIX}/lib/libvulkan_panfrost.so"
+              },
+              "file_format_version": "1.0.0"
+          }
+          EOF
+
+          tar -czf dist/panvk-wayland-termux-aarch64.tar.gz -C dist/pkg lib share
+          (cd dist && sha256sum panvk-wayland-termux-aarch64.tar.gz > SHA256SUMS)
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: panvk-wayland-termux-aarch64
+          path: |
+            dist/panvk-wayland-termux-aarch64.tar.gz
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/panvk-wayland-termux-aarch64.tar.gz
+            dist/SHA256SUMS
