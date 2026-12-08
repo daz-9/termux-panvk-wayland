@@ -106,11 +106,13 @@ jobs:
 
       - name: Checkout panvk-kbase-android & fetch pinned Mesa
         run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@localhost"
           mkdir -p /tmp/build-src
           git clone --depth 1 --branch "${PANVK_REF}" "${PANVK_REPO}" /tmp/build-src/panvk
           cd /tmp/build-src/panvk
           ./scripts/fetch-mesa.sh
-          ./scripts/apply-patches.sh --profile "${PANVK_PROFILE}"
+          ./scripts/prepare-rc5-tree.sh --mesa work/mesa
           for p in "$GITHUB_WORKSPACE"/patches/panvk/*.patch; do
             [ -e "$p" ] || continue
             echo "Applying local patch $(basename "$p")"
