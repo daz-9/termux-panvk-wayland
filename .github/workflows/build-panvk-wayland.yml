@@ -158,9 +158,9 @@ jobs:
           TERMUX_PCDIR="${TERMUX_PREFIX}/lib/pkgconfig"
           TERMUX_SHARE_PCDIR="${TERMUX_PREFIX}/share/pkgconfig"
 
-          python3 - "$BDIR.cross.ini" "$DEPS_PCDIR" "$X11_PCDIR" "$TERMUX_PCDIR" "$TERMUX_SHARE_PCDIR" "${TERMUX_PREFIX}" <<'PY'
+          python3 - "$BDIR.cross.ini" "$DEPS_PCDIR" "$X11_PCDIR" "$TERMUX_PCDIR" "$TERMUX_SHARE_PCDIR" "${TERMUX_PREFIX}" "$PWD/work/android-deps-x11/include" <<'PY'
           import sys
-          p, d, x, tlib, tshare, tprefix = sys.argv[1:7]
+          p, d, x, tlib, tshare, tprefix, x11inc = sys.argv[1:8]
           txt = open(p).read()
           if "[binaries]" in txt and "wayland-scanner" not in txt:
               txt = txt.replace("[binaries]", "[binaries]\nwayland-scanner = '/usr/local/bin/wayland-scanner'", 1)
@@ -169,6 +169,8 @@ jobs:
           txt = txt.replace("[properties]", "[properties]\n" + line, 1)
           txt += (
               "\n[built-in options]\n"
+              f"c_args = ['-I{x11inc}', '-I{tprefix}/include']\n"
+              f"cpp_args = ['-I{x11inc}', '-I{tprefix}/include']\n"
               f"c_link_args = ['-L{tprefix}/lib', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
               f"cpp_link_args = ['-static-libstdc++', '-L{tprefix}/lib', '-Wl,-rpath-link,{tprefix}/lib', '-Wl,-rpath,{tprefix}/lib/panvk-wsi:{tprefix}/lib']\n"
           )
