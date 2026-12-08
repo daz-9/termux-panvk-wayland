@@ -61,14 +61,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bison bzip2 cmake curl dpkg file flex git glslang-tools \
-            libclang-20-dev libclc-20-dev libdrm-dev libelf-dev libexpat1-dev \
-            libllvmspirvlib-20-dev llvm-20-dev ninja-build patch patchelf \
+            libclang-22-dev libclc-22-dev libdrm-dev libelf-dev libexpat1-dev \
+            libllvmspirvlib-22-dev llvm-22-dev ninja-build patch patchelf \
             pkg-config python3-mako python3-pip python3-yaml \
             spirv-tools tar xz-utils zlib1g-dev \
             libx11-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
             libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
             libxcb-xfixes0-dev libxshmfence-dev x11proto-dev
-          sudo ln -sf /usr/bin/llvm-config-20 /usr/local/bin/llvm-config
+          sudo ln -sf /usr/bin/llvm-config-22 /usr/local/bin/llvm-config
           sudo python3 -m pip install --break-system-packages "meson>=1.4"
           if ! command -v glslang >/dev/null 2>&1 && command -v glslangValidator >/dev/null 2>&1; then
             sudo ln -sf "$(command -v glslangValidator)" /usr/local/bin/glslang
