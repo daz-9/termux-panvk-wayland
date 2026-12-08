@@ -65,7 +65,7 @@ jobs:
             libllvmspirvlib-22-dev llvm-22-dev ninja-build patch patchelf \
             pkg-config python3-mako python3-pip python3-yaml \
             spirv-headers spirv-tools tar xz-utils zlib1g-dev \
-            libx11-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
             libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
             libxcb-xfixes0-dev libxshmfence-dev x11proto-dev
           for opt_pkg in libspirv-tools-dev spirv-tools-dev libclang-cpp22-dev libpolly-22-dev; do
