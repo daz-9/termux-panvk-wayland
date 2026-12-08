@@ -12,7 +12,7 @@ on:
       panvk_ref:
         description: "Git ref/tag of zenithblue-oss/panvk-kbase-android"
         required: false
-        default: "main"
+        default: "panvk-kbase-v26.3.1"
       profile:
         description: "panvk-kbase-android profile (e.g. g615-v11-csf, g57-v9-jm)"
         required: false
@@ -47,7 +47,7 @@ jobs:
       contents: write
     env:
       PANVK_REPO: "https://github.com/zenithblue-oss/panvk-kbase-android.git"
-      PANVK_REF: ${{ github.event.inputs.panvk_ref || 'main' }}
+      PANVK_REF: ${{ github.event.inputs.panvk_ref || 'panvk-kbase-v26.3.1' }}
       PANVK_PROFILE: ${{ github.event.inputs.profile || 'g615-v11-csf' }}
       ANDROID_API: "29"
       WAYLAND_SCANNER_VER: "1.24.0"
