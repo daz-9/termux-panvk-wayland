@@ -194,12 +194,14 @@ int handle_activity_event(tgui_event *e, struct wlr_tgui_output *output) {
     case TGUI_EVENT_FRAME_COMPLETE: {
         bool redraw = false;
 
-        if (wlr_queue_length(&output->idle_queue) > 1) {
+        while (wlr_queue_length(&output->idle_queue) > 1) {
             struct wl_list *elm = wlr_queue_pull(&output->idle_queue, true);
             struct wlr_tgui_buffer *buf = wl_container_of(elm, buf, link);
             wlr_buffer_unlock(&buf->wlr_buffer);
             redraw = true;
-        } else if (wlr_queue_length(&output->present_queue) < WLR_SWAPCHAIN_CAP - 1) {
+        }
+        /* Pace strictly to 1 frame in flight (avoid 2-3 frame FIFO backlog) */
+        if (wlr_queue_length(&output->present_queue) == 0) {
             redraw = true;
         }
 
@@ -225,6 +227,26 @@ static void *present_queue_thread(void *data) {
 
         if (!output->present_thread_run) {
             wlr_queue_push(&output->idle_queue, &buffer->link);
+            break;
+        }
+
+        /* Mailbox semantics: if newer frames are already queued, skip stale ones */
+        struct wl_list *newer;
+        while ((newer = wlr_queue_pull(&output->present_queue, true)) != NULL) {
+            if (!output->present_thread_run) {
+                wlr_queue_push(&output->idle_queue, &buffer->link);
+                wlr_queue_push(&output->idle_queue, newer);
+                buffer = NULL;
+                break;
+            }
+            if (buffer->acquire_fence_fd >= 0) {
+                close(buffer->acquire_fence_fd);
+                buffer->acquire_fence_fd = -1;
+            }
+            wlr_queue_push(&output->idle_queue, &buffer->link);
+            buffer = wl_container_of(newer, buffer, link);
+        }
+        if (buffer == NULL) {
             break;
         }
 
@@ -277,7 +299,7 @@ static int present_complete(int fd, uint32_t mask, void *data) {
 
     struct wlr_output_event_present present_event = {
         .output = &output->wlr_output,
-        .commit_seq = output->wlr_output.commit_seq + 1,
+        .commit_seq = output->wlr_output.commit_seq,
         .presented = true,
         .when = t,
         .flags = WLR_OUTPUT_PRESENT_ZERO_COPY,
