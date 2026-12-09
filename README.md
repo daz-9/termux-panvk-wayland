@@ -41,4 +41,19 @@ env -u LD_LIBRARY_PATH \
   sway
 ```
 
-Add `output TGUI-1 transform flipped-180` to your Sway config for correct vertical orientation on `Termux:GUI`'s `HardwareBufferSurfaceView`. Inside Sway, `VK_ICD_FILENAMES` and `QSG_RHI_BACKEND=vulkan` are inherited automatically by clients (`vkcube --wsi wayland`, `quickshell`, `foot`, etc.).
+Add `output TGUI-1 transform flipped-180` to your Sway config for correct vertical orientation on `Termux:GUI`'s `HardwareBufferSurfaceView`. Inside Sway, `VK_ICD_FILENAMES` is inherited automatically by clients (`vkcube --wsi wayland`, `foot`, etc.).
+
+> **Quickshell note:** Keep Quickshell on `QT_QUICK_BACKEND=software` (and unset `QSG_RHI_BACKEND`) when running on `sway-vulkan`. Qt6 creates a separate `QRhi` + swapchain per top-level `PanelWindow`, which balloons RSS to ~826 MB on Vulkan and causes 167–311 ms drawer toggle stalls; software rendering runs at ~57–60 FPS with ~148 MB RSS.
+
+## Fixes & Notes Log
+
+### 2026-12-10
+- **Termux:GUI output pacing & mailbox presentation (`cfb4ab0`)**: Updated `patches/wlroots/termuxgui-src/backend/termuxgui/output.c` to pace `TGUI_EVENT_FRAME_COMPLETE` to 1 frame in flight (`present_queue == 0`), drain excess `idle_queue` buffers, drop stale queued frames (mailbox semantics) in `present_queue_thread`, and fix an off-by-one `commit_seq` in `present_complete`.
+- **Vulkan `SYNC_FD` acquire fence for Termux:GUI (`b3630a3`)**: Added `patches/wlroots/0010-vulkan-tgui-acquire-fence.patch` so `vulkan_sync_render_pass_release()` duplicates `sync_file_fd` into `wlr_tgui_buffer_set_acquire_fence()`. Without this, `present_queue_thread` called `tgui_surface_view_set_buffer()` before PanVK finished rendering, causing ~20 fps visual stutter despite 60 Hz submission.
+- **Side-by-side `~/.local/sway-vulkan` `RUNPATH` fix**: CI builds `sway` with `RUNPATH=$HOME/.local/lib:$PREFIX/lib`. When extracting `sway-vulkan-termux-aarch64.tar.gz` into `~/.local/sway-vulkan/` alongside `swayfx` (which places a non-Vulkan `libwlroots-0.20.so` in `~/.local/lib`), patch `RUNPATH` with `patchelf` so `~/.local/sway-vulkan/lib` is searched first:
+  ```bash
+  NEW_RPATH="$HOME/.local/sway-vulkan/lib:$HOME/.local/lib:$PREFIX/lib"
+  patchelf --set-rpath "$NEW_RPATH" "$HOME/.local/sway-vulkan/bin/sway"
+  patchelf --set-rpath "$NEW_RPATH" "$HOME/.local/sway-vulkan/lib/libwlroots-0.20.so"
+  ```
+- **Launcher (`~/.local/bin/sway-vulkan`)**: Set `QT_QUICK_BACKEND=software` (unsetting `QSG_RHI_BACKEND`) and wrapped `sway` in `dbus-launch --exit-with-session` when `DBUS_SESSION_BUS_ADDRESS` is unset so `qs-native-go daemon` connects cleanly.
