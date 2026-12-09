@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "backend/termuxgui.h"
+#include "render/drm_format_set.h"
 #include "util/time.h"
 #include "wlr/render/swapchain.h"
 
@@ -92,9 +93,20 @@ static void output_destroy(struct wlr_output *wlr_output) {
     free(output);
 }
 
+static const struct wlr_drm_format_set *output_get_primary_formats(
+        struct wlr_output *wlr_output, uint32_t buffer_caps) {
+    static struct wlr_drm_format_set formats = {0};
+    if (formats.len == 0) {
+        wlr_drm_format_set_add(&formats, DRM_FORMAT_ABGR8888, DRM_FORMAT_MOD_LINEAR);
+        wlr_drm_format_set_add(&formats, DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_LINEAR);
+    }
+    return &formats;
+}
+
 static const struct wlr_output_impl output_impl = {
     .destroy = output_destroy,
     .commit = output_commit,
+    .get_primary_formats = output_get_primary_formats,
 };
 
 bool wlr_output_is_tgui(struct wlr_output *wlr_output) {
@@ -298,7 +310,7 @@ struct wlr_output *wlr_tgui_output_create(struct wlr_backend *wlr_backend) {
     struct wlr_output_state state;
     wlr_output_state_init(&state);
     wlr_output_state_set_render_format(&state, DRM_FORMAT_ABGR8888);
-    wlr_output_state_set_transform(&state, WL_OUTPUT_TRANSFORM_FLIPPED_180);
+    wlr_output_state_set_transform(&state, WL_OUTPUT_TRANSFORM_NORMAL);
     wlr_output_state_set_custom_mode(&state, 1920, 1080, DEFAULT_REFRESH);
     wlr_output_init(&output->wlr_output, &backend->backend, &output_impl, backend->loop,
                     &state);

@@ -83,9 +83,10 @@ Termux:GUI HardwareBufferSurfaceView -> Android SurfaceFlinger (zero-copy)
 - [x] **M1 — PanVK kbase with `VK_KHR_wayland_surface` (GitHub Actions)**
   - Cross-compiled `zenithblue-oss/panvk-kbase-android` with `-Dplatforms=android,x11,wayland` in `.github/workflows/build-panvk-wayland.yml` (Run `48189263780`).
   - Installed artifact on tablet and verified `VK_KHR_wayland_surface` (rev 6) and `VK_KHR_xcb_surface` (rev 6) on `Mali-G68 MC5` (`Mesa 26.3.0-devel`, API `1.3.363`) in `vulkaninfo --summary`.
-- [ ] **M2 — `wlroots 0.20` (`-Drenderers=vulkan,gles2`) + `sway` CI build**
-  - Port the `termuxgui` backend patches from `daz-9/termux-swayfx-panvk` into `patches/wlroots/`.
-  - Enable `zwp_linux_dmabuf_v1` with `DRM_FORMAT_MOD_LINEAR` on the Vulkan renderer.
+- [x] **M2 — `wlroots 0.20` (`-Drenderers=vulkan,gles2`) + `sway` CI build**
+  - Ported `wlroots 0.20.2` (`termuxgui` backend + Android shims) and `sway 1.12` Termux patches into `patches/wlroots/` and `patches/sway/`.
+  - Added `.github/workflows/build-wlroots-sway.yml` (Run `48193369748` — green in 1m31s).
+  - Smoke-tested on-device: `WLR_RENDERER=vulkan` initializes PanVK on `Mali-G68 MC5` (`API 1.3.363`) and enumerates both `LINEAR` and ARM AFBC DMA-BUF modifiers (`✓ texture ✓ render`).
 - [ ] **M3 — Zero-copy Vulkan `AHardwareBuffer` presentation to Termux:GUI**
   - Implement `VK_ANDROID_external_memory_android_hardware_buffer` swapchain import + fence sync in the `termuxgui` backend for `wlroots`'s Vulkan renderer.
 - [ ] **M4 — End-to-End Client Benchmarks**
