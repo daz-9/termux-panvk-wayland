@@ -45,9 +45,9 @@ jobs:
             bzip2 curl dpkg file git glslang-tools libexpat1-dev \
             ninja-build patch patchelf pkg-config python3-pip tar xz-utils
           sudo python3 -m pip install --break-system-packages "meson>=1.4"
-          if ! command -v glslang >/dev/null 2>&1 && command -v glslangValidator >/dev/null 2>&1; then
-            sudo ln -sf "$(command -v glslangValidator)" /usr/local/bin/glslang
-          fi
+          GLSLANG_BIN="$(command -v glslang || command -v glslangValidator)"
+          sudo ln -sf "$GLSLANG_BIN" /usr/local/bin/glslang
+          /usr/local/bin/glslang --version
 
       - name: Build native wayland-scanner >= 1.24
         run: |
