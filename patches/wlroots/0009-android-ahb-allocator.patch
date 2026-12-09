@@ -1,0 +1,515 @@
+diff --git a/include/render/allocator/ahb.h b/include/render/allocator/ahb.h
+new file mode 100644
+index 0000000..669dcd3
+--- /dev/null
++++ b/include/render/allocator/ahb.h
+@@ -0,0 +1,27 @@
++#ifndef RENDER_ALLOCATOR_AHB_H
++#define RENDER_ALLOCATOR_AHB_H
++
++#include <stdint.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/dmabuf.h>
++#include <wlr/types/wlr_buffer.h>
++
++struct wlr_ahb_allocator {
++	struct wlr_allocator base;
++};
++
++struct wlr_ahb_buffer {
++	struct wlr_buffer base;
++	struct wlr_dmabuf_attributes dmabuf;
++	void *ahb;
++	void *dlhandle;
++	void *data;
++	uint32_t drm_format;
++	uint32_t stride_bytes;
++	int (*lock)(void *buffer, uint64_t usage, int32_t fence,
++		const void *rect, void **outVirtualAddress);
++	int (*unlock)(void *buffer, int32_t *fence);
++	void (*release)(void *buffer);
++};
++
++#endif
+diff --git a/include/wlr/render/allocator.h b/include/wlr/render/allocator.h
+index 8715919..a0faa22 100644
+--- a/include/wlr/render/allocator.h
++++ b/include/wlr/render/allocator.h
+@@ -77,4 +77,8 @@ void wlr_allocator_destroy(struct wlr_allocator *alloc);
+ struct wlr_buffer *wlr_allocator_create_buffer(struct wlr_allocator *alloc,
+ 	int width, int height, const struct wlr_drm_format *format);
+ 
++struct wlr_allocator *wlr_ahb_allocator_create(void);
++void *wlr_ahb_buffer_get_ahb(struct wlr_buffer *buffer);
++uint32_t wlr_ahb_buffer_get_format(struct wlr_buffer *buffer);
++
+ #endif
+diff --git a/render/allocator/ahb.c b/render/allocator/ahb.c
+new file mode 100644
+index 0000000..5e5c977
+--- /dev/null
++++ b/render/allocator/ahb.c
+@@ -0,0 +1,329 @@
++#include <assert.h>
++#include <drm_fourcc.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <wlr/interfaces/wlr_buffer.h>
++#include <wlr/render/allocator.h>
++#include <wlr/util/log.h>
++
++#include "render/allocator/ahb.h"
++#include "render/drm_format_set.h"
++#include "render/pixel_format.h"
++
++#ifdef __ANDROID__
++#include <android/hardware_buffer.h>
++#include <dlfcn.h>
++
++#ifndef __NATIVE_HANDLE_H_
++typedef struct native_handle {
++	int version;
++	int numFds;
++	int numInts;
++	int data[0];
++} native_handle_t;
++#endif
++
++typedef int (*PFN_AHB_allocate)(const AHardwareBuffer_Desc *desc,
++	AHardwareBuffer **outBuffer);
++typedef void (*PFN_AHB_release)(AHardwareBuffer *buffer);
++typedef void (*PFN_AHB_describe)(const AHardwareBuffer *buffer,
++	AHardwareBuffer_Desc *outDesc);
++typedef const native_handle_t *(*PFN_AHB_getNativeHandle)(
++	const AHardwareBuffer *buffer);
++typedef int (*PFN_AHB_lock)(AHardwareBuffer *buffer, uint64_t usage,
++	int32_t fence, const ARect *rect, void **outVirtualAddress);
++typedef int (*PFN_AHB_unlock)(AHardwareBuffer *buffer, int32_t *fence);
++
++static const struct wlr_buffer_impl buffer_impl;
++static const struct wlr_allocator_interface allocator_impl;
++
++static struct wlr_ahb_buffer *get_ahb_buffer_from_buffer(
++		struct wlr_buffer *wlr_buffer) {
++	assert(wlr_buffer->impl == &buffer_impl);
++	struct wlr_ahb_buffer *buffer = wl_container_of(wlr_buffer, buffer, base);
++	return buffer;
++}
++
++static bool drm_format_to_ahb(uint32_t drm_format, uint32_t *ahb_format,
++		uint32_t *bpp) {
++	switch (drm_format) {
++	case DRM_FORMAT_ABGR8888:
++	case DRM_FORMAT_ARGB8888:
++		*ahb_format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
++		*bpp = 4;
++		return true;
++	case DRM_FORMAT_XBGR8888:
++	case DRM_FORMAT_XRGB8888:
++		*ahb_format = AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
++		*bpp = 4;
++		return true;
++	case DRM_FORMAT_RGB565:
++		*ahb_format = AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM;
++		*bpp = 2;
++		return true;
++	default:
++		return false;
++	}
++}
++
++static void buffer_destroy(struct wlr_buffer *wlr_buffer) {
++	struct wlr_ahb_buffer *buffer = get_ahb_buffer_from_buffer(wlr_buffer);
++	wlr_buffer_finish(wlr_buffer);
++
++	if (buffer->data != NULL && buffer->unlock != NULL && buffer->ahb != NULL) {
++		buffer->unlock(buffer->ahb, NULL);
++		buffer->data = NULL;
++	}
++
++	wlr_dmabuf_attributes_finish(&buffer->dmabuf);
++
++	if (buffer->ahb != NULL && buffer->release != NULL) {
++		buffer->release(buffer->ahb);
++		buffer->ahb = NULL;
++	}
++	if (buffer->dlhandle != NULL) {
++		dlclose(buffer->dlhandle);
++		buffer->dlhandle = NULL;
++	}
++	free(buffer);
++}
++
++static bool buffer_get_dmabuf(struct wlr_buffer *wlr_buffer,
++		struct wlr_dmabuf_attributes *attribs) {
++	struct wlr_ahb_buffer *buffer = get_ahb_buffer_from_buffer(wlr_buffer);
++	if (buffer->dmabuf.n_planes == 0) {
++		return false;
++	}
++	*attribs = buffer->dmabuf;
++	return true;
++}
++
++static bool begin_data_ptr_access(struct wlr_buffer *wlr_buffer,
++		uint32_t flags, void **data, uint32_t *format, size_t *stride) {
++	struct wlr_ahb_buffer *buffer = get_ahb_buffer_from_buffer(wlr_buffer);
++	if (buffer->lock == NULL || buffer->ahb == NULL) {
++		return false;
++	}
++	if (buffer->data == NULL) {
++		uint64_t usage = AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |
++			AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
++		if (buffer->lock(buffer->ahb, usage, -1, NULL, &buffer->data) != 0 ||
++				buffer->data == NULL) {
++			wlr_log(WLR_ERROR, "AHardwareBuffer_lock failed");
++			buffer->data = NULL;
++			return false;
++		}
++	}
++	*data = buffer->data;
++	*format = buffer->drm_format;
++	*stride = buffer->stride_bytes;
++	return true;
++}
++
++static void end_data_ptr_access(struct wlr_buffer *wlr_buffer) {
++	struct wlr_ahb_buffer *buffer = get_ahb_buffer_from_buffer(wlr_buffer);
++	if (buffer->data != NULL && buffer->unlock != NULL && buffer->ahb != NULL) {
++		buffer->unlock(buffer->ahb, NULL);
++		buffer->data = NULL;
++	}
++}
++
++static const struct wlr_buffer_impl buffer_impl = {
++	.destroy = buffer_destroy,
++	.get_dmabuf = buffer_get_dmabuf,
++	.begin_data_ptr_access = begin_data_ptr_access,
++	.end_data_ptr_access = end_data_ptr_access,
++};
++
++static struct wlr_buffer *allocator_create_buffer(
++		struct wlr_allocator *wlr_alloc, int width, int height,
++		const struct wlr_drm_format *format) {
++	(void)wlr_alloc;
++
++	if (!wlr_drm_format_has(format, DRM_FORMAT_MOD_INVALID) &&
++			!wlr_drm_format_has(format, DRM_FORMAT_MOD_LINEAR)) {
++		wlr_log(WLR_ERROR, "AHB allocator only supports INVALID and LINEAR modifiers");
++		return NULL;
++	}
++
++	uint32_t ahb_format = 0;
++	uint32_t bpp = 0;
++	if (!drm_format_to_ahb(format->format, &ahb_format, &bpp)) {
++		wlr_log(WLR_ERROR, "Unsupported pixel format 0x%" PRIX32 " for AHB",
++			format->format);
++		return NULL;
++	}
++
++	const struct wlr_pixel_format_info *info = drm_get_pixel_format_info(format->format);
++	if (info == NULL) {
++		wlr_log(WLR_ERROR, "Unknown DRM pixel format 0x%" PRIX32, format->format);
++		return NULL;
++	}
++
++	struct wlr_ahb_buffer *buffer = calloc(1, sizeof(*buffer));
++	if (buffer == NULL) {
++		return NULL;
++	}
++	wlr_buffer_init(&buffer->base, &buffer_impl, width, height);
++
++	buffer->dlhandle = dlopen("libandroid.so", RTLD_NOW);
++	if (buffer->dlhandle == NULL) {
++		wlr_log(WLR_ERROR, "dlopen(libandroid.so) failed: %s", dlerror());
++		free(buffer);
++		return NULL;
++	}
++
++	PFN_AHB_allocate p_alloc = (PFN_AHB_allocate)dlsym(buffer->dlhandle, "AHardwareBuffer_allocate");
++	PFN_AHB_release p_release = (PFN_AHB_release)dlsym(buffer->dlhandle, "AHardwareBuffer_release");
++	PFN_AHB_describe p_describe = (PFN_AHB_describe)dlsym(buffer->dlhandle, "AHardwareBuffer_describe");
++	PFN_AHB_getNativeHandle p_get_handle = (PFN_AHB_getNativeHandle)dlsym(buffer->dlhandle, "AHardwareBuffer_getNativeHandle");
++	PFN_AHB_lock p_lock = (PFN_AHB_lock)dlsym(buffer->dlhandle, "AHardwareBuffer_lock");
++	PFN_AHB_unlock p_unlock = (PFN_AHB_unlock)dlsym(buffer->dlhandle, "AHardwareBuffer_unlock");
++
++	if (!p_alloc || !p_release || !p_describe || !p_get_handle || !p_lock || !p_unlock) {
++		wlr_log(WLR_ERROR, "Failed to resolve AHardwareBuffer symbols from libandroid.so");
++		dlclose(buffer->dlhandle);
++		free(buffer);
++		return NULL;
++	}
++
++	buffer->release = (void (*)(void *))p_release;
++	buffer->lock = (int (*)(void *, uint64_t, int32_t, const void *, void **))p_lock;
++	buffer->unlock = (int (*)(void *, int32_t *))p_unlock;
++
++	uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
++		AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
++		AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
++	AHardwareBuffer_Desc req = {
++		.width = (uint32_t)width,
++		.height = (uint32_t)height,
++		.layers = 1,
++		.format = ahb_format,
++		.usage = usage,
++	};
++	AHardwareBuffer *ahb = NULL;
++	if (p_alloc(&req, &ahb) != 0 || ahb == NULL) {
++		req.usage = usage | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |
++			AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
++		if (p_alloc(&req, &ahb) != 0 || ahb == NULL) {
++			wlr_log(WLR_ERROR, "AHardwareBuffer_allocate(%dx%d) failed", width, height);
++			dlclose(buffer->dlhandle);
++			free(buffer);
++			return NULL;
++		}
++	}
++	buffer->ahb = ahb;
++
++	AHardwareBuffer_Desc desc = {0};
++	p_describe(ahb, &desc);
++	buffer->drm_format = format->format;
++	buffer->stride_bytes = desc.stride * bpp;
++
++	const native_handle_t *nh = p_get_handle(ahb);
++	int dmabuf_fd = -1;
++	if (nh != NULL) {
++		off_t min_size = (off_t)buffer->stride_bytes * (off_t)desc.height;
++		for (int i = 0; i < nh->numFds; i++) {
++			off_t sz = lseek(nh->data[i], 0, SEEK_END);
++			if (sz >= min_size) {
++				dmabuf_fd = fcntl(nh->data[i], F_DUPFD_CLOEXEC, 0);
++				break;
++			}
++		}
++	}
++
++	if (dmabuf_fd < 0) {
++		wlr_log(WLR_ERROR, "Failed to extract dma-buf fd from AHardwareBuffer");
++		p_release(ahb);
++		dlclose(buffer->dlhandle);
++		free(buffer);
++		return NULL;
++	}
++
++	buffer->dmabuf = (struct wlr_dmabuf_attributes){
++		.width = width,
++		.height = height,
++		.n_planes = 1,
++		.format = format->format,
++		.modifier = DRM_FORMAT_MOD_LINEAR,
++		.offset[0] = 0,
++		.stride[0] = buffer->stride_bytes,
++		.fd[0] = dmabuf_fd,
++	};
++
++	wlr_log(WLR_DEBUG, "Allocated %dx%d AHB buffer (format=0x%08" PRIX32 ", stride=%u)",
++		width, height, format->format, buffer->stride_bytes);
++	return &buffer->base;
++}
++
++static void allocator_destroy(struct wlr_allocator *wlr_alloc) {
++	struct wlr_ahb_allocator *alloc = wl_container_of(wlr_alloc, alloc, base);
++	free(alloc);
++}
++
++static const struct wlr_allocator_interface allocator_impl = {
++	.destroy = allocator_destroy,
++	.create_buffer = allocator_create_buffer,
++};
++
++struct wlr_allocator *wlr_ahb_allocator_create(void) {
++	void *dl = dlopen("libandroid.so", RTLD_NOW);
++	if (dl == NULL) {
++		wlr_log(WLR_ERROR, "dlopen(libandroid.so) failed: %s", dlerror());
++		return NULL;
++	}
++	if (dlsym(dl, "AHardwareBuffer_allocate") == NULL) {
++		wlr_log(WLR_ERROR, "AHardwareBuffer_allocate not available in libandroid.so");
++		dlclose(dl);
++		return NULL;
++	}
++	dlclose(dl);
++
++	struct wlr_ahb_allocator *alloc = calloc(1, sizeof(*alloc));
++	if (alloc == NULL) {
++		return NULL;
++	}
++	wlr_allocator_init(&alloc->base, &allocator_impl,
++		WLR_BUFFER_CAP_DMABUF | WLR_BUFFER_CAP_DATA_PTR);
++	wlr_log(WLR_DEBUG, "Created Android AHB allocator");
++	return &alloc->base;
++}
++
++void *wlr_ahb_buffer_get_ahb(struct wlr_buffer *wlr_buffer) {
++	if (wlr_buffer == NULL || wlr_buffer->impl != &buffer_impl) {
++		return NULL;
++	}
++	struct wlr_ahb_buffer *buffer = get_ahb_buffer_from_buffer(wlr_buffer);
++	return buffer->ahb;
++}
++
++uint32_t wlr_ahb_buffer_get_format(struct wlr_buffer *wlr_buffer) {
++	if (wlr_buffer == NULL || wlr_buffer->impl != &buffer_impl) {
++		return 0;
++	}
++	struct wlr_ahb_buffer *buffer = get_ahb_buffer_from_buffer(wlr_buffer);
++	return buffer->drm_format;
++}
++
++#else
++
++struct wlr_allocator *wlr_ahb_allocator_create(void) {
++	return NULL;
++}
++
++void *wlr_ahb_buffer_get_ahb(struct wlr_buffer *wlr_buffer) {
++	(void)wlr_buffer;
++	return NULL;
++}
++
++uint32_t wlr_ahb_buffer_get_format(struct wlr_buffer *wlr_buffer) {
++	(void)wlr_buffer;
++	return 0;
++}
++
++#endif
+diff --git a/render/allocator/allocator.c b/render/allocator/allocator.c
+index 014a859..601a1db 100644
+--- a/render/allocator/allocator.c
++++ b/render/allocator/allocator.c
+@@ -9,9 +9,11 @@
+ #include <wlr/util/log.h>
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
++#include "render/allocator/ahb.h"
+ #include "render/allocator/drm_dumb.h"
+ #include "render/allocator/shm.h"
+ #include "render/wlr_renderer.h"
++#include "util/env.h"
+ 
+ #if WLR_HAS_GBM_ALLOCATOR
+ #include "render/allocator/gbm.h"
+@@ -136,6 +138,16 @@ struct wlr_allocator *wlr_allocator_autocreate(struct wlr_backend *backend,
+ 
+ 	struct wlr_allocator *alloc = NULL;
+ 
++	if (env_parse_bool("WLR_AHB_ALLOCATOR") ||
++			(env_parse_bool("SWAYFX_NATIVE_EGL") &&
++			(backend_caps & WLR_BUFFER_CAP_DMABUF) && drm_fd >= 0)) {
++		wlr_log(WLR_DEBUG, "Trying to create Android AHB allocator");
++		if ((alloc = wlr_ahb_allocator_create()) != NULL) {
++			return alloc;
++		}
++		wlr_log(WLR_DEBUG, "Failed to create Android AHB allocator");
++	}
++
+ 	uint32_t gbm_caps = WLR_BUFFER_CAP_DMABUF;
+ 	if ((backend_caps & gbm_caps) && (renderer_caps & gbm_caps)
+ 			&& drm_fd >= 0) {
+diff --git a/render/allocator/meson.build b/render/allocator/meson.build
+index b812f69..cc4cd53 100644
+--- a/render/allocator/meson.build
++++ b/render/allocator/meson.build
+@@ -6,6 +6,7 @@ elif 'auto' in allocators and get_option('auto_features').disabled()
+ endif
+ 
+ wlr_files += files(
++	'ahb.c',
+ 	'allocator.c',
+ 	'shm.c',
+ 	'drm_dumb.c',
+diff --git a/render/gles2/pass.c b/render/gles2/pass.c
+index 53a5d3a..a1d91f2 100644
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -67,23 +67,27 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+ 			goto out;
+ 		}
+ 	} else {
+-#if WLR_HAS_TERMUXGUI_BACKEND
+ 		if (pass->buffer->is_ahb) {
+-			EGLSyncKHR sync = wlr_egl_create_sync(renderer->egl, -1);
+-			glFlush();
+-			int fence_fd = -1;
+-			if (sync != EGL_NO_SYNC_KHR) {
+-				fence_fd = wlr_egl_dup_fence_fd(renderer->egl, sync);
+-				wlr_egl_destroy_sync(renderer->egl, sync);
+-			}
+-			if (fence_fd >= 0) {
+-				wlr_tgui_buffer_set_acquire_fence(pass->buffer->buffer, fence_fd);
+-			} else {
++#if WLR_HAS_TERMUXGUI_BACKEND
++			if (wlr_tgui_buffer_get_ahb(pass->buffer->buffer) != NULL) {
++				EGLSyncKHR sync = wlr_egl_create_sync(renderer->egl, -1);
++				glFlush();
++				int fence_fd = -1;
++				if (sync != EGL_NO_SYNC_KHR) {
++					fence_fd = wlr_egl_dup_fence_fd(renderer->egl, sync);
++					wlr_egl_destroy_sync(renderer->egl, sync);
++				}
++				if (fence_fd >= 0) {
++					wlr_tgui_buffer_set_acquire_fence(pass->buffer->buffer, fence_fd);
++				} else {
++					glFinish();
++				}
++			} else
++#endif
++			{
+ 				glFinish();
+ 			}
+-		} else
+-#endif
+-		{
++		} else {
+ 			glFlush();
+ 		}
+ 	}
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+index 94517fb..2900bf6 100644
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -11,6 +11,7 @@
+ #include <wayland-server-protocol.h>
+ #include <wayland-util.h>
+ #include <wlr/config.h>
++#include <wlr/render/allocator.h>
+ #include <wlr/render/egl.h>
+ #if WLR_HAS_TERMUXGUI_BACKEND
+ #include <wlr/backend/termuxgui.h>
+@@ -165,19 +166,27 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ 	buffer->renderer = renderer;
+ 
+ 	struct wlr_dmabuf_attributes dmabuf = {0};
+-#if WLR_HAS_TERMUXGUI_BACKEND
+ 	void *ahb = NULL;
++	uint32_t ahb_format = 0;
++#if WLR_HAS_TERMUXGUI_BACKEND
+ 	if (renderer->egl->exts.ANDROID_image_native_buffer &&
+ 			(ahb = wlr_tgui_buffer_get_ahb(wlr_buffer)) != NULL) {
++		ahb_format = wlr_tgui_buffer_get_format(wlr_buffer);
++	}
++#endif
++	if (ahb == NULL && renderer->egl->exts.ANDROID_image_native_buffer &&
++			(ahb = wlr_ahb_buffer_get_ahb(wlr_buffer)) != NULL) {
++		ahb_format = wlr_ahb_buffer_get_format(wlr_buffer);
++	}
++	if (ahb != NULL) {
+ 		buffer->image = wlr_egl_create_image_from_ahb(renderer->egl, ahb);
+ 		if (buffer->image == EGL_NO_IMAGE_KHR) {
+ 			goto error_buffer;
+ 		}
+ 		buffer->is_ahb = true;
+ 		buffer->is_data_ptr = false;
+-		buffer->drm_format = wlr_tgui_buffer_get_format(wlr_buffer);
++		buffer->drm_format = ahb_format;
+ 	} else
+-#endif
+ 	if ((renderer->wlr_renderer.render_buffer_caps & WLR_BUFFER_CAP_DMABUF) &&
+ 			wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf)) {
+ 		buffer->image = wlr_egl_create_image_from_dmabuf(renderer->egl,

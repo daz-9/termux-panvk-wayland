@@ -1,0 +1,229 @@
+name: Build & Release wlroots Vulkan + Sway (Termux ARM64)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-wlroots-sway.yml"
+      - "patches/wlroots/**"
+      - "patches/sway/**"
+      - "scripts/ci/fetch-termux-sysroot.py"
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/build-wlroots-sway.yml"
+      - "patches/wlroots/**"
+      - "patches/sway/**"
+      - "scripts/ci/fetch-termux-sysroot.py"
+  release:
+    types: [created]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-wlroots-sway:
+    name: Cross-Compile wlroots 0.20 (vulkan,gles2) + sway 1.12 (Termux aarch64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      WLROOTS_VER: "0.20.2"
+      WLROOTS_SHA256: "20c37b521dc3054b6e9627b79bdd45fc716db9ebc58bdf97e57e84d04b04610f"
+      SWAY_TAG: "1.12"
+      WAYLAND_SCANNER_VER: "1.24.0"
+      TERMUX_PREFIX: "/data/data/com.termux/files/usr"
+      TERMUX_LOCAL: "/data/data/com.termux/files/home/.local"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bzip2 curl dpkg file git glslang-tools libexpat1-dev \
+            ninja-build patch patchelf pkg-config python3-pip tar xz-utils
+          sudo python3 -m pip install --break-system-packages "meson>=1.4"
+          if ! command -v glslang >/dev/null 2>&1 && command -v glslangValidator >/dev/null 2>&1; then
+            sudo ln -sf "$(command -v glslangValidator)" /usr/local/bin/glslang
+          fi
+
+      - name: Build native wayland-scanner >= 1.24
+        run: |
+          mkdir -p /tmp/wl-scanner
+          curl -fL --retry 3 \
+            "https://gitlab.freedesktop.org/wayland/wayland/-/releases/${WAYLAND_SCANNER_VER}/downloads/wayland-${WAYLAND_SCANNER_VER}.tar.xz" \
+            -o /tmp/wl-scanner/wayland.tar.xz
+          tar -xJf /tmp/wl-scanner/wayland.tar.xz -C /tmp/wl-scanner
+          meson setup /tmp/wl-scanner/build "/tmp/wl-scanner/wayland-${WAYLAND_SCANNER_VER}" \
+            --prefix=/usr/local \
+            -Dlibraries=false \
+            -Ddocumentation=false \
+            -Dtests=false \
+            -Ddtd_validation=false
+          ninja -C /tmp/wl-scanner/build
+          sudo ninja -C /tmp/wl-scanner/build install
+          /usr/local/bin/wayland-scanner --version
+
+      - name: Fetch Termux aarch64 sysroot
+        run: |
+          sudo mkdir -p "${TERMUX_PREFIX}" "${TERMUX_LOCAL}/lib/pkgconfig" "${TERMUX_LOCAL}/bin"
+          sudo python3 scripts/ci/fetch-termux-sysroot.py /
+          sudo chown -R "$(id -u):$(id -g)" /data
+          printf 'INPUT(-lc)\n' > "${TERMUX_PREFIX}/lib/librt.so"
+          printf 'INPUT(-lc)\n' > "${TERMUX_PREFIX}/lib/libpthread.so"
+
+      - name: Create Meson cross & native files
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n1)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "Using Android NDK toolchain: $TOOLCHAIN"
+
+          sudo tee /usr/local/bin/termux-pkg-config >/dev/null <<EOF
+          #!/bin/sh
+          export PKG_CONFIG_PATH=""
+          export PKG_CONFIG_LIBDIR="${TERMUX_LOCAL}/lib/pkgconfig:${TERMUX_PREFIX}/lib/pkgconfig:${TERMUX_PREFIX}/share/pkgconfig"
+          exec /usr/bin/pkg-config "\$@"
+          EOF
+          sudo chmod 0755 /usr/local/bin/termux-pkg-config
+
+          sudo tee /usr/local/bin/native-pkg-config >/dev/null <<'EOF'
+          #!/bin/sh
+          export PKG_CONFIG_PATH="/usr/local/lib/x86_64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig"
+          export PKG_CONFIG_LIBDIR="/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
+          exec /usr/bin/pkg-config "$@"
+          EOF
+          sudo chmod 0755 /usr/local/bin/native-pkg-config
+
+          cat > /tmp/termux-aarch64.cross <<EOF
+          [binaries]
+          c = '${TOOLCHAIN}/aarch64-linux-android24-clang'
+          cpp = '${TOOLCHAIN}/aarch64-linux-android24-clang++'
+          ar = '${TOOLCHAIN}/llvm-ar'
+          strip = '${TOOLCHAIN}/llvm-strip'
+          pkg-config = '/usr/local/bin/termux-pkg-config'
+          glslang = '/usr/local/bin/glslang'
+
+          [built-in options]
+          c_args = ['-D__TERMUX__=1', '-I${TERMUX_PREFIX}/include']
+          c_link_args = ['-L${TERMUX_LOCAL}/lib', '-L${TERMUX_PREFIX}/lib', '-Wl,-rpath-link,${TERMUX_LOCAL}/lib', '-Wl,-rpath-link,${TERMUX_PREFIX}/lib', '-Wl,-rpath,${TERMUX_LOCAL}/lib', '-Wl,-rpath,${TERMUX_PREFIX}/lib']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+
+          cat > /tmp/host.native <<'EOF'
+          [binaries]
+          pkg-config = '/usr/local/bin/native-pkg-config'
+          glslang = '/usr/local/bin/glslang'
+          EOF
+
+      - name: Build & install patched wlroots 0.20 (vulkan + gles2)
+        run: |
+          mkdir -p /tmp/build-src
+          curl -fL --retry 3 \
+            "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/${WLROOTS_VER}/wlroots-${WLROOTS_VER}.tar.bz2" \
+            -o "/tmp/build-src/wlroots-${WLROOTS_VER}.tar.bz2"
+          echo "${WLROOTS_SHA256}  /tmp/build-src/wlroots-${WLROOTS_VER}.tar.bz2" | sha256sum -c -
+          tar -xjf "/tmp/build-src/wlroots-${WLROOTS_VER}.tar.bz2" -C /tmp/build-src
+          WLROOTS_SRC="/tmp/build-src/wlroots-${WLROOTS_VER}"
+          cp -r patches/wlroots/termuxgui-src/* "$WLROOTS_SRC/"
+          for p in patches/wlroots/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Applying $(basename "$p")"
+            patch -d "$WLROOTS_SRC" -p1 < "$p"
+          done
+
+          meson setup "$WLROOTS_SRC/build" "$WLROOTS_SRC" \
+            --cross-file /tmp/termux-aarch64.cross \
+            --native-file /tmp/host.native \
+            --prefix="${TERMUX_LOCAL}" \
+            --libdir="lib" \
+            -Dbuildtype=release \
+            -Dexamples=false \
+            -Dxwayland=enabled \
+            -Dsession=disabled \
+            -Dbackends=x11,termuxgui \
+            -Drenderers=vulkan,gles2 \
+            -Dc_args="-D__TERMUX__=1 -I${TERMUX_PREFIX}/include -Wno-alloca -Wno-strict-prototypes" \
+            -Dc_link_args="-L${TERMUX_LOCAL}/lib -L${TERMUX_PREFIX}/lib -Wl,-rpath-link,${TERMUX_LOCAL}/lib -Wl,-rpath-link,${TERMUX_PREFIX}/lib -Wl,-rpath,${TERMUX_LOCAL}/lib -Wl,-rpath,${TERMUX_PREFIX}/lib"
+          ninja -C "$WLROOTS_SRC/build"
+          ninja -C "$WLROOTS_SRC/build" install
+          patchelf --set-rpath "${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/lib/libwlroots-0.20.so"
+
+      - name: Build & install patched sway 1.12
+        run: |
+          SWAY_SRC="/tmp/build-src/sway"
+          git clone --depth 1 --branch "${SWAY_TAG}" https://github.com/swaywm/sway.git "$SWAY_SRC"
+          for p in patches/sway/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Applying $(basename "$p")"
+            patch -d "$SWAY_SRC" -p1 < "$p"
+          done
+
+          meson setup "$SWAY_SRC/build" "$SWAY_SRC" \
+            --cross-file /tmp/termux-aarch64.cross \
+            --native-file /tmp/host.native \
+            --prefix="${TERMUX_LOCAL}" \
+            --libdir="lib" \
+            --sysconfdir="${TERMUX_PREFIX}/etc" \
+            -Dbuildtype=release \
+            -Dman-pages=disabled \
+            -Dtray=disabled \
+            -Ddefault-wallpaper=false \
+            -Dc_args="-D__TERMUX__=1 -I${TERMUX_PREFIX}/include -Wno-alloca -Wno-deprecated-declarations -Wno-unused-function" \
+            -Dc_link_args="-L${TERMUX_LOCAL}/lib -L${TERMUX_PREFIX}/lib -Wl,-rpath-link,${TERMUX_LOCAL}/lib -Wl,-rpath-link,${TERMUX_PREFIX}/lib -landroid-wordexp -Wl,-rpath,${TERMUX_LOCAL}/lib -Wl,-rpath,${TERMUX_PREFIX}/lib"
+          ninja -C "$SWAY_SRC/build" sway/sway swaymsg/swaymsg
+          install -m 0755 "$SWAY_SRC/build/sway/sway" "${TERMUX_LOCAL}/bin/sway"
+          install -m 0755 "$SWAY_SRC/build/swaymsg/swaymsg" "${TERMUX_LOCAL}/bin/swaymsg"
+          patchelf --set-rpath "${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/bin/sway"
+          patchelf --set-rpath "${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/bin/swaymsg"
+
+      - name: Verify ARM64 ELFs, Vulkan renderer, & package tarball
+        run: |
+          for bin in "${TERMUX_LOCAL}/bin/sway" "${TERMUX_LOCAL}/bin/swaymsg" "${TERMUX_LOCAL}/lib/libwlroots-0.20.so"; do
+            file "$bin"
+            file "$bin" | grep -q "ARM aarch64"
+            readelf -d "$bin" | grep -E 'NEEDED|RUNPATH|RPATH'
+          done
+          strings "${TERMUX_LOCAL}/lib/libwlroots-0.20.so" | grep -q "wlr_vk_renderer_create"
+          echo "[+] Confirmed Vulkan renderer (wlr_vk_renderer_create) in libwlroots-0.20.so"
+
+          mkdir -p dist
+          tar -czf dist/sway-vulkan-termux-aarch64.tar.gz -C "${TERMUX_LOCAL}" \
+            bin/sway \
+            bin/swaymsg \
+            lib/libwlroots-0.20.so \
+            lib/pkgconfig/wlroots-0.20.pc \
+            include/wlroots-0.20
+          (cd dist && sha256sum sway-vulkan-termux-aarch64.tar.gz > SHA256SUMS)
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sway-vulkan-termux-aarch64
+          path: |
+            dist/sway-vulkan-termux-aarch64.tar.gz
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/sway-vulkan-termux-aarch64.tar.gz
+            dist/SHA256SUMS
