@@ -1,0 +1,28 @@
+--- a/render/vulkan/renderer.c
++++ b/render/vulkan/renderer.c
+@@ -16,6 +16,9 @@
+ #include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/vulkan.h>
+ #include <wlr/backend/interface.h>
++#if WLR_HAS_TERMUXGUI_BACKEND
++#include <wlr/backend/termuxgui.h>
++#endif
+ #include <wlr/types/wlr_linux_dmabuf_v1.h>
+ #include <xf86drm.h>
+ 
+@@ -1065,6 +1068,15 @@ bool vulkan_sync_render_pass_release(struct wlr_vk_renderer *renderer,
+ 		return false;
+ 	}
+ 
++#if WLR_HAS_TERMUXGUI_BACKEND
++	if (sync_file_fd >= 0) {
++		int tgui_fd = dup(sync_file_fd);
++		if (tgui_fd >= 0) {
++			wlr_tgui_buffer_set_acquire_fence(pass->render_buffer->wlr_buffer, tgui_fd);
++		}
++	}
++#endif
++
+ 	bool ok = false;
+ 	if (pass->signal_timeline != NULL) {
+ 		if (!wlr_drm_syncobj_timeline_import_sync_file(pass->signal_timeline,
