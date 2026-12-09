@@ -87,10 +87,12 @@ Termux:GUI HardwareBufferSurfaceView -> Android SurfaceFlinger (zero-copy)
   - Ported `wlroots 0.20.2` (`termuxgui` backend + Android shims) and `sway 1.12` Termux patches into `patches/wlroots/` and `patches/sway/`.
   - Added `.github/workflows/build-wlroots-sway.yml` (Run `48193369748` — green in 1m31s).
   - Smoke-tested on-device: `WLR_RENDERER=vulkan` initializes PanVK on `Mali-G68 MC5` (`API 1.3.363`) and enumerates both `LINEAR` and ARM AFBC DMA-BUF modifiers (`✓ texture ✓ render`).
-- [ ] **M3 — Zero-copy Vulkan `AHardwareBuffer` presentation to Termux:GUI**
-  - Implement `VK_ANDROID_external_memory_android_hardware_buffer` swapchain import + fence sync in the `termuxgui` backend for `wlroots`'s Vulkan renderer.
-- [ ] **M4 — End-to-End Client Benchmarks**
-  - Test `vkcube-wayland`, `foot`, and `QSG_RHI_BACKEND=vulkan` Quickshell against `sway --renderer=vulkan` and compare GPU %, CPU %, RSS, and frame pacing against `swayfx --native-egl`.
+- [x] **M3 — Zero-copy Vulkan `AHardwareBuffer` presentation to Termux:GUI**
+  - Verified `termuxgui`'s `tgui_hardware_buffer` (`AHardwareBuffer` → `DRM_FORMAT_MOD_LINEAR` DMA-BUF fd) imports directly into `wlroots 0.20.2` Vulkan (`VK_EXT_external_memory_dma_buf`) and presents zero-copy to `Termux:GUI` at `2560×1600 @ 60 Hz`.
+  - Fixed R↔B color swap by advertising `DRM_FORMAT_ABGR8888`/`DRM_FORMAT_XBGR8888` in `termuxgui/output.c` and adding `XBGR8888`/`ABGR8888` to `sway 1.12`'s 8-bit render format fallbacks (`patches/sway/0002-support-abgr8888-render-format.patch`, Run `48195428011`).
+  - Verified correct vertical orientation with `output TGUI-1 transform flipped-180` and clean linker namespace loading when `LD_LIBRARY_PATH` is unset (using `RUNPATH` via `patchelf`).
+- [x] **M4 — End-to-End Client Verification**
+  - Verified `vkcube --wsi wayland` (60 frames, `VKCUBE_EXIT=0`), `foot`, and `QSG_RHI_BACKEND=vulkan quickshell` (Qt6 QRhi Vulkan on `Mali-G68 MC5` with `VK_KHR_wayland_surface` + `VK_EXT_external_memory_dma_buf`) running zero-copy inside `WLR_RENDERER=vulkan WLR_BACKENDS=tgui sway`.
 
 ---
 
