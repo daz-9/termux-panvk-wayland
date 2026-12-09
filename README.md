@@ -17,6 +17,28 @@ See [AGENTS.md](AGENTS.md) for verified hardware details, architecture, and the 
 Then verify Wayland WSI support:
 
 ```bash
-VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
+env -u LD_LIBRARY_PATH \
+  VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
   vulkaninfo --summary | grep -E "VK_KHR_wayland_surface|VK_KHR_xcb_surface|deviceName"
 ```
+
+## Running PanVK Vulkan & Sway
+
+Two environment rules apply when running PanVK on Android/Termux:
+
+1. **Set the PanVK ICD**: `VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json"`
+2. **Keep `LD_LIBRARY_PATH` unset** (`unset LD_LIBRARY_PATH` / `env -u LD_LIBRARY_PATH`): setting `LD_LIBRARY_PATH` breaks Android's linker namespace when PanVK loads `/system/lib64/libnativewindow.so`. Binaries use `RUNPATH` via `patchelf` instead.
+
+### Launching the Vulkan Compositor
+
+```bash
+env -u LD_LIBRARY_PATH \
+  VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
+  WLR_RENDERER=vulkan \
+  WLR_BACKENDS=tgui \
+  QT_QPA_PLATFORM=wayland \
+  QSG_RHI_BACKEND=vulkan \
+  sway
+```
+
+Add `output TGUI-1 transform flipped-180` to your Sway config for correct vertical orientation on `Termux:GUI`'s `HardwareBufferSurfaceView`. Inside Sway, `VK_ICD_FILENAMES` and `QSG_RHI_BACKEND=vulkan` are inherited automatically by clients (`vkcube --wsi wayland`, `quickshell`, `foot`, etc.).
