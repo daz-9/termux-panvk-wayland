@@ -57,3 +57,4 @@ Add `output TGUI-1 transform flipped-180` to your Sway config for correct vertic
   patchelf --set-rpath "$NEW_RPATH" "$HOME/.local/sway-vulkan/lib/libwlroots-0.20.so"
   ```
 - **Launcher (`~/.local/bin/sway-vulkan`)**: Set `QT_QUICK_BACKEND=software` (unsetting `QSG_RHI_BACKEND`) and wrapped `sway` in `dbus-launch --exit-with-session` when `DBUS_SESSION_BUS_ADDRESS` is unset so `qs-native-go daemon` connects cleanly.
+- **Open investigation (visual fluidity)**: Despite 57–60 FPS in Quickshell `FrameAnimation` benchmarks and zero errors in logs, live `sway-vulkan` still feels ~20 fps compared to `swayfx --native-egl` (which feels 60 fps) even after `cfb4ab0` and `c3c4a99`. Next step: capture `sway-vulkan -d > ~/log 2>&1` while moving cursor/scrolling to check whether `wlr_vk_renderer` is hitting `Implicit sync interop not supported, falling back to blocking` on the main thread or where per-frame time is spent.
