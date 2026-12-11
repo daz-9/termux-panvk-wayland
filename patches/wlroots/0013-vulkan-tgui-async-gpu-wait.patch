@@ -1,0 +1,166 @@
+--- a/render/vulkan/renderer.c	2026-12-11 22:49:48.804503155 +0300
++++ b/render/vulkan/renderer.c	2026-12-11 22:50:46.636503113 +0300
+@@ -2,6 +2,9 @@
+ #include <fcntl.h>
+ #include <math.h>
+ #include <poll.h>
++#include <errno.h>
++#include <pthread.h>
++#include <sys/eventfd.h>
+ #include <stdlib.h>
+ #include <stdint.h>
+ #include <sys/types.h>
+@@ -1043,12 +1046,142 @@
+ 	return true;
+ }
+ 
++#if WLR_HAS_TERMUXGUI_BACKEND
++/*
++ * Without SYNC_FD semaphore export (PanVK kbase on Valhall JM) the stock
++ * renderer blocks the compositor main thread on vkWaitSemaphores() after
++ * every render pass. Instead, hand the wait to a worker thread and give the
++ * termuxgui present thread an eventfd that becomes readable once the GPU has
++ * reached the pass' timeline point. It is used as the buffer acquire fence.
++ */
++struct tgui_wait_job {
++	struct wlr_vk_device *dev;
++	VkSemaphore semaphore;
++	uint64_t point;
++	int efd;
++	struct tgui_wait_job *next;
++};
++
++static struct {
++	pthread_mutex_t lock;
++	pthread_cond_t cond;
++	struct tgui_wait_job *head, *tail;
++	pthread_t thread;
++	bool started, stop;
++} tgui_wait = {
++	.lock = PTHREAD_MUTEX_INITIALIZER,
++	.cond = PTHREAD_COND_INITIALIZER,
++};
++
++static void *tgui_wait_thread(void *data) {
++	pthread_mutex_lock(&tgui_wait.lock);
++	for (;;) {
++		while (tgui_wait.head == NULL && !tgui_wait.stop) {
++			pthread_cond_wait(&tgui_wait.cond, &tgui_wait.lock);
++		}
++		struct tgui_wait_job *job = tgui_wait.head;
++		if (job == NULL) {
++			break; // stop requested and queue drained
++		}
++		tgui_wait.head = job->next;
++		if (tgui_wait.head == NULL) {
++			tgui_wait.tail = NULL;
++		}
++		pthread_mutex_unlock(&tgui_wait.lock);
++
++		VkSemaphoreWaitInfoKHR wait_info = {
++			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR,
++			.semaphoreCount = 1,
++			.pSemaphores = &job->semaphore,
++			.pValues = &job->point,
++		};
++		// Signal in all cases so the presenter never hangs on an error.
++		job->dev->api.vkWaitSemaphoresKHR(job->dev->dev, &wait_info, UINT64_MAX);
++		eventfd_write(job->efd, 1);
++		close(job->efd);
++		free(job);
++
++		pthread_mutex_lock(&tgui_wait.lock);
++	}
++	pthread_mutex_unlock(&tgui_wait.lock);
++	return NULL;
++}
++
++// Returns an eventfd (caller owns) or -1 on failure.
++static int tgui_async_wait_fence(struct wlr_vk_renderer *renderer,
++		struct wlr_vk_command_buffer *cb) {
++	int efd = eventfd(0, EFD_CLOEXEC);
++	if (efd < 0) {
++		return -1;
++	}
++	int worker_fd = dup(efd);
++	struct tgui_wait_job *job = calloc(1, sizeof(*job));
++	if (worker_fd < 0 || job == NULL) {
++		if (worker_fd >= 0) {
++			close(worker_fd);
++		}
++		free(job);
++		close(efd);
++		return -1;
++	}
++	job->dev = renderer->dev;
++	job->semaphore = renderer->timeline_semaphore;
++	job->point = cb->timeline_point;
++	job->efd = worker_fd;
++
++	pthread_mutex_lock(&tgui_wait.lock);
++	if (!tgui_wait.started) {
++		if (pthread_create(&tgui_wait.thread, NULL, tgui_wait_thread, NULL) != 0) {
++			pthread_mutex_unlock(&tgui_wait.lock);
++			close(worker_fd);
++			free(job);
++			close(efd);
++			return -1;
++		}
++		tgui_wait.started = true;
++		tgui_wait.stop = false;
++	}
++	if (tgui_wait.tail != NULL) {
++		tgui_wait.tail->next = job;
++	} else {
++		tgui_wait.head = job;
++	}
++	tgui_wait.tail = job;
++	pthread_cond_signal(&tgui_wait.cond);
++	pthread_mutex_unlock(&tgui_wait.lock);
++	return efd;
++}
++
++static void tgui_async_wait_shutdown(void) {
++	pthread_mutex_lock(&tgui_wait.lock);
++	if (!tgui_wait.started) {
++		pthread_mutex_unlock(&tgui_wait.lock);
++		return;
++	}
++	tgui_wait.stop = true;
++	pthread_cond_signal(&tgui_wait.cond);
++	pthread_mutex_unlock(&tgui_wait.lock);
++	pthread_join(tgui_wait.thread, NULL);
++	tgui_wait.started = false;
++}
++#endif
++
+ bool vulkan_sync_render_pass_release(struct wlr_vk_renderer *renderer,
+ 		struct wlr_vk_render_pass *pass) {
+ 	VkResult res;
+ 	struct wlr_vk_command_buffer *cb = pass->command_buffer;
+ 
+ 	if (!renderer->dev->implicit_sync_interop && pass->signal_timeline == NULL) {
++#if WLR_HAS_TERMUXGUI_BACKEND
++		if (wlr_tgui_buffer_is_tgui(pass->render_buffer->wlr_buffer)) {
++			int fence = tgui_async_wait_fence(renderer, cb);
++			if (fence >= 0) {
++				wlr_tgui_buffer_set_acquire_fence(
++					pass->render_buffer->wlr_buffer, fence);
++				return true;
++			}
++		}
++#endif
+ 		// We have no choice but to block here sadly
+ 		return vulkan_wait_command_buffer(cb, renderer);
+ 	}
+@@ -1130,6 +1263,10 @@
+ 		return;
+ 	}
+ 
++#if WLR_HAS_TERMUXGUI_BACKEND
++	tgui_async_wait_shutdown();
++#endif
++
+ 	VkResult res = vkDeviceWaitIdle(renderer->dev->dev);
+ 	if (res != VK_SUCCESS) {
+ 		wlr_vk_error("vkDeviceWaitIdle", res);
