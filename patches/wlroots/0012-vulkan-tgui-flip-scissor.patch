@@ -1,0 +1,65 @@
+diff --git a/render/vulkan/pass.c b/render/vulkan/pass.c
+index cc47b16..0ee8580 100644
+--- a/render/vulkan/pass.c
++++ b/render/vulkan/pass.c
+@@ -53,10 +53,21 @@ static void get_clip_region(struct wlr_vk_render_pass *pass,
+ 	}
+ }
+ 
+-static void convert_pixman_box_to_vk_rect(const pixman_box32_t *box, VkRect2D *rect) {
++static void convert_pixman_box_to_vk_rect(struct wlr_vk_render_pass *pass,
++		const pixman_box32_t *box, VkRect2D *rect) {
++	int y1 = box->y1, y2 = box->y2;
++#if WLR_HAS_TERMUXGUI_BACKEND
++	// tgui buffers are rendered vertically flipped (see vulkan_begin_render_pass),
++	// so framebuffer-space rects must be mirrored too.
++	if (wlr_tgui_buffer_is_tgui(pass->render_buffer->wlr_buffer)) {
++		int h = pass->render_buffer->wlr_buffer->height;
++		y1 = h - box->y2;
++		y2 = h - box->y1;
++	}
++#endif
+ 	*rect = (VkRect2D){
+-		.offset = { .x = box->x1, .y = box->y1 },
+-		.extent = { .width = box->x2 - box->x1, .height = box->y2 - box->y1 },
++		.offset = { .x = box->x1, .y = y1 },
++		.extent = { .width = box->x2 - box->x1, .height = y2 - y1 },
+ 	};
+ }
+ 
+@@ -337,7 +348,7 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+ 			clip, &clip_rects_len);
+ 		for (int i = 0; i < clip_rects_len; i++) {
+ 			VkRect2D rect;
+-			convert_pixman_box_to_vk_rect(&clip_rects[i], &rect);
++			convert_pixman_box_to_vk_rect(pass, &clip_rects[i], &rect);
+ 			vkCmdSetScissor(render_cb->vk, 0, 1, &rect);
+ 			vkCmdDraw(render_cb->vk, 4, 1, 0, 0);
+ 		}
+@@ -758,7 +769,7 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
+ 
+ 		for (int i = 0; i < clip_rects_len; i++) {
+ 			VkRect2D rect;
+-			convert_pixman_box_to_vk_rect(&clip_rects[i], &rect);
++			convert_pixman_box_to_vk_rect(pass, &clip_rects[i], &rect);
+ 			vkCmdSetScissor(cb, 0, 1, &rect);
+ 			vkCmdDraw(cb, 4, 1, 0, 0);
+ 		}
+@@ -778,7 +789,7 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
+ 			.layerCount = 1,
+ 		};
+ 		for (int i = 0; i < clip_rects_len; i++) {
+-			convert_pixman_box_to_vk_rect(&clip_rects[i], &clear_rect.rect);
++			convert_pixman_box_to_vk_rect(pass, &clip_rects[i], &clear_rect.rect);
+ 			vkCmdClearAttachments(cb, 1, &clear_att, 1, &clear_rect);
+ 		}
+ 		break;
+@@ -941,7 +952,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 	const pixman_box32_t *clip_rects = pixman_region32_rectangles(&clip, &clip_rects_len);
+ 	for (int i = 0; i < clip_rects_len; i++) {
+ 		VkRect2D rect;
+-		convert_pixman_box_to_vk_rect(&clip_rects[i], &rect);
++		convert_pixman_box_to_vk_rect(pass, &clip_rects[i], &rect);
+ 		vkCmdSetScissor(cb, 0, 1, &rect);
+ 		vkCmdDraw(cb, 4, 1, 0, 0);
+ 
