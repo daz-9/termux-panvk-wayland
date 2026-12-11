@@ -29,6 +29,7 @@ bool wlr_backend_is_tgui(struct wlr_backend *backend);
 bool wlr_output_is_tgui(struct wlr_output *output);
 
 void *wlr_tgui_buffer_get_ahb(struct wlr_buffer *buffer);
+bool wlr_tgui_buffer_is_tgui(struct wlr_buffer *buffer);
 uint32_t wlr_tgui_buffer_get_format(struct wlr_buffer *buffer);
 void wlr_tgui_buffer_set_acquire_fence(struct wlr_buffer *buffer, int fence_fd);
 

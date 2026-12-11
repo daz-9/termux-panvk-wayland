@@ -62,6 +62,10 @@ void *wlr_tgui_buffer_get_ahb(struct wlr_buffer *wlr_buffer) {
     return buffer->buffer.buffer;
 }
 
+bool wlr_tgui_buffer_is_tgui(struct wlr_buffer *wlr_buffer) {
+    return wlr_buffer != NULL && wlr_buffer->impl == &buffer_impl;
+}
+
 uint32_t wlr_tgui_buffer_get_format(struct wlr_buffer *wlr_buffer) {
     if (wlr_buffer == NULL || wlr_buffer->impl != &buffer_impl) {
         return 0;

@@ -1,0 +1,40 @@
+diff --git a/render/vulkan/pass.c b/render/vulkan/pass.c
+index 503e37c..cc47b16 100644
+--- a/render/vulkan/pass.c
++++ b/render/vulkan/pass.c
+@@ -2,6 +2,7 @@
+ #include <drm_fourcc.h>
+ #include <stdlib.h>
+ #include <unistd.h>
++#include <wlr/config.h>
+ #include <wlr/util/log.h>
+ #include <wlr/render/color.h>
+ #include <wlr/render/drm_syncobj.h>
+@@ -9,6 +10,9 @@
+ #include "render/color.h"
+ #include "render/vulkan.h"
+ #include "util/matrix.h"
++#if WLR_HAS_TERMUXGUI_BACKEND
++#include <wlr/backend/termuxgui.h>
++#endif
+ 
+ static const struct wlr_render_pass_impl render_pass_impl;
+ static const struct wlr_addon_interface vk_color_transform_impl;
+@@ -1346,7 +1350,16 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *rend
+ 
+ 	// matrix_projection() assumes a GL coordinate system so we need
+ 	// to pass WL_OUTPUT_TRANSFORM_FLIPPED_180 to adjust it for vulkan.
+-	matrix_projection(pass->projection, width, height, WL_OUTPUT_TRANSFORM_FLIPPED_180);
++	enum wl_output_transform proj_transform = WL_OUTPUT_TRANSFORM_FLIPPED_180;
++#if WLR_HAS_TERMUXGUI_BACKEND
++	// Termux:GUI's HardwareBufferSurfaceView displays buffers vertically
++	// mirrored, so render tgui buffers pre-flipped instead of relying on an
++	// output transform.
++	if (wlr_tgui_buffer_is_tgui(buffer->wlr_buffer)) {
++		proj_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++	}
++#endif
++	matrix_projection(pass->projection, width, height, proj_transform);
+ 
+ 	wlr_buffer_lock(buffer->wlr_buffer);
+ 	pass->render_buffer = buffer;
