@@ -106,3 +106,44 @@ All five GitHub Actions bring-up runs (`48130971459` → `48139331730`) converge
    - Added `'-landroid-shmem'` to `c_link_args` and `cpp_link_args` in `.github/workflows/build-panvk-wayland.yml` to satisfy Termux's `<sys/shm.h>` (`libandroid_shmat`/`shmdt`/`shmctl`).
    - Run `48189263780` succeeded in 10m39s; installed on-device and verified `VK_KHR_wayland_surface` (rev 6) + `VK_KHR_xcb_surface` (rev 6) on `Mali-G68 MC5`.
 
+
+---
+
+## 7. Session Log (2026-12-11): Flip fix, perf diagnosis, async GPU wait
+
+### 7.1 Vertical flip fixed inside wlroots (no more `flipped-180` output transform)
+- **Problem**: Termux:GUI's `HardwareBufferSurfaceView` shows buffers vertically mirrored. This was worked around with `output TGUI-1 transform flipped-180` (wrapper config) or the `tgui_fix.c` LD_PRELOAD shim (`~/.local/lib/libtgui_fix.so`).
+- **`patches/wlroots/0011-vulkan-tgui-flip-projection.patch`** (`0171bf3`): in `render/vulkan/pass.c`, use `WL_OUTPUT_TRANSFORM_NORMAL` instead of `FLIPPED_180` for the projection when `wlr_tgui_buffer_is_tgui()`; adds that helper to `termuxgui-src` (`allocator.c`, `include/wlr/backend/termuxgui.h`).
+- **Regression found on device**: Quickshell top bar vanished and the lower third of the left bar did not render. Cause: Vulkan scissor/clear rects (damage) were not mirrored to match the flipped projection.
+- **`patches/wlroots/0012-vulkan-tgui-flip-scissor.patch`** (`a7a060c`): `convert_pixman_box_to_vk_rect()` mirrors Y for tgui buffers (all 4 call sites). Verified OK by user.
+- **Launcher**: `~/.local/bin/sway-vulkan` no longer writes the flipped-180 wrapper config; it exports `SWAYFX_TGUI_NO_FLIP=1`. `input.c` only mirrors pointer Y when transform == `FLIPPED_180`, so touch/pointer stay correct.
+- Side effect: screencopy of the output buffer is vertically flipped.
+- Rollback copy of the previous install: `~/.local/sway-vulkan.bak`.
+
+### 7.2 Performance diagnosis (Mali-G68 MC5, PanVK kbase)
+- Log: `VkSemaphore is not exportable/importable to a sync_file` -> `Implicit sync interop not supported, falling back to blocking`.
+- Root cause: the fork `zenithblue-oss/panvk-kbase-android` has SYNC_FD export only for **CSF** GPUs (`csf-v11/075`, KCPU-queue based). The G68 is **Valhall JM (arch 9)**; `patches/jm-v9/` (31 patches) has no sync_file export. `VK_KHR_external_semaphore_fd` is advertised but SYNC_FD is not usable.
+- Consequence: `vulkan_sync_render_pass_release()` called `vkWaitSemaphores` on the sway main thread after every render pass.
+- Profile (attach-only, vkcube load, 10 s): sway main thread ~68% of one big core; strace over 12 s: `read` 6.3 s (2.2 ms/call, kbase completion events), `ioctl` 5.6 s (8459 calls), `futex` 6.2 s (workers idle).
+- Note: workflow default profile is `g615-v11-csf`; the G68 needs a JM profile (e.g. `g57-v9-jm`). Confirm which profile built the installed driver.
+
+### 7.3 `patches/wlroots/0013-vulkan-tgui-async-gpu-wait.patch` (`7b14d47`)
+- For termuxgui output buffers only, the post-pass GPU wait moves to a worker thread (`tgui_wait_thread`) that waits on the renderer timeline semaphore and signals an `eventfd`.
+- The eventfd is passed to `wlr_tgui_buffer_set_acquire_fence()`; the existing present thread already polls the acquire fence before `tgui_surface_view_set_buffer`.
+- Falls back to the old blocking wait on any failure; worker joined in `vulkan_destroy`.
+- CI run `48862519469` green; installed into `~/.local/sway-vulkan` (RUNPATH set with `patchelf --set-rpath "$HOME/.local/sway-vulkan/lib:$HOME/.local/lib:$PREFIX/lib"` on `bin/sway` and `bin/swaymsg`, because CI binaries lack the sway-vulkan lib dir in RUNPATH).
+- User feedback: feels better than before, but still less fluid than `i3 + fastcompmgr` and `swayfx --native-egl`; the complaint is **frame-time inconsistency on everything**.
+
+### 7.4 Findings & conclusions
+- `termux_reinstall/benchmarks/RESULTS.md`: sway-vulkan (tgui, QS software) ~59.7 fps panel animation, WM CPU ~12%, similar to native-egl (61.3 fps). QS with the Vulkan backend is much worse (28-34 fps, ~826 MB RSS): **keep `QT_QUICK_BACKEND=software`**.
+- Termux is pinned to big cores via root, so little-core scheduling is not the cause.
+- Remaining jitter hypotheses (unmeasured): mailbox frame dropping in the present thread; pacing driven by `FRAME_COMPLETE` rather than a steady clock; PanVK kbase JM submit-time variance / GPU devfreq ramp. A bridge-style `ASurfaceTransaction` presenter would improve presentation/pacing but would not remove the missing-fence problem.
+- Conclusion: for a plain 2D desktop, `swayfx --native-egl` is the better daily driver; sway-vulkan's value is Vulkan clients via zero-copy `linux-dmabuf` and an open GPU stack.
+
+### 7.5 Next steps (optional)
+1. Patch `0014`: frame-time log in the tgui backend (interval between `set_buffer` calls, per-pass GPU time) to quantify jitter.
+2. A/B `WLR_RENDERER=gles2` vs vulkan; read `/sys/class/devfreq/*mali*` clock/governor with `su` (read-only).
+3. Consider steady-clock pacing instead of `FRAME_COMPLETE`-driven, or non-dropping mailbox.
+4. Optional large item: bridge-style `ASurfaceTransaction` presenter (APK + AIDL + input path).
+5. Long shot: add SYNC_FD export for `jm-v9` in the PanVK fork (soft fence atoms).
+6. Cleanup: remove `tgui_fix` transform override, `~/.local/sway-vulkan.bak`, leftover `~/dl-sway`, `~/prof`.
