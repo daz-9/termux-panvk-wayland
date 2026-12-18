@@ -147,3 +147,25 @@ All five GitHub Actions bring-up runs (`48130971459` → `48139331730`) converge
 4. Optional large item: bridge-style `ASurfaceTransaction` presenter (APK + AIDL + input path).
 5. Long shot: add SYNC_FD export for `jm-v9` in the PanVK fork (soft fence atoms).
 6. Cleanup: remove `tgui_fix` transform override, `~/.local/sway-vulkan.bak`, leftover `~/dl-sway`, `~/prof`.
+
+---
+
+## 8. Candidate Paths & Lessons from `hyprland-android-native` (2026-12-18)
+
+`hyprland-android-native` validated that direct `ANativeWindow` presentation via a Kotlin/AIDL Binder bridge (`HyprBridgeActivity`) + vendor Mali-G68 EGL (`eglSwapInterval(1)` with on-demand VSync) delivers smooth **90 Hz** hardware-fenced presentation (and `54.3k lines/s` `foot` 2D scroll with Dual Kawase blur), bypassing both the Termux:GUI socket hop and `/dev/mali0` kbase implicit-sync stalls.
+
+If revisiting the Vulkan / zero-copy GPU client route, the concrete candidates are:
+
+1. **Candidate A — Direct `ANativeWindow` Binder bridge for `sway-vulkan`:**
+   - Replace Termux:GUI with a Binder bridge (`wlroots-android-bridge` / `HyprBridgeActivity` pattern, including `defaultFocusHighlightEnabled = false` and `Surface.setFrameRate(90f/60f, ...)`).
+   - Present PanVK directly via `VK_KHR_android_surface` (`vkQueuePresentKHR`) or `ASurfaceTransaction_setBuffer(tx, sc, ahb, acquire_fence_fd)`.
+   - *Scope:* Medium (~few days); fixes Compositor → SurfaceFlinger pacing and unlocks 90 Hz, but does not by itself add `jm-v9` `SYNC_FD` export.
+2. **Candidate B — PanVK `jm-v9` `SYNC_FD` export + `zwp_linux_explicit_synchronization_v1`:**
+   - Add `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` export for Mali-G68 (Valhall JM, `patches/jm-v9/`) in `panvk-kbase-android` (mirroring `csf-v11/075`).
+   - Wire Wayland explicit sync (`zwp_linux_explicit_synchronization_v1`) with raw `sync_file` FDs between PanVK clients and `wlr_vk_renderer` so GPU fences stay in hardware end-to-end without main-thread or worker-thread stalls.
+   - *Scope:* Large (kernel/kbase + Mesa + wlroots fence debugging).
+3. **Candidate C — Hybrid `AHardwareBuffer` client import on `hyprland-android-native`:**
+   - Keep the already-smooth 90 Hz vendor Mali-G68 EGL compositor and import GPU client `AHardwareBuffer`s via `eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID)` (reusing the pattern in `0008-android-native-egl-ahb.patch` / `0009-android-ahb-allocator.patch`).
+   - *Scope:* Medium-large (requires a client-side AHB Wayland buffer shim/protocol).
+4. **Candidate D — Single-swapchain Vulkan client target:**
+   - Regardless of path, keep Quickshell on `QT_QUICK_BACKEND=software` (+ compositor GPU layer animations as in `hyprland.qml`); reserve PanVK Wayland WSI for single-swapchain 3D/video/browser clients (`vkcube`, games, `mpv`, Chromium/Firefox Vulkan, GTK4 Vulkan, `wgpu`).
