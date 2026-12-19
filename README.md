@@ -57,7 +57,63 @@ Add `output TGUI-1 transform flipped-180` to your Sway config for correct vertic
   patchelf --set-rpath "$NEW_RPATH" "$HOME/.local/sway-vulkan/lib/libwlroots-0.20.so"
   ```
 - **Launcher (`~/.local/bin/sway-vulkan`)**: Set `QT_QUICK_BACKEND=software` (unsetting `QSG_RHI_BACKEND`) and wrapped `sway` in `dbus-launch --exit-with-session` when `DBUS_SESSION_BUS_ADDRESS` is unset so `qs-native-go daemon` connects cleanly.
-- **Open investigation (visual fluidity)**: Despite 57–60 FPS in Quickshell `FrameAnimation` benchmarks and zero errors in logs, live `sway-vulkan` still feels ~20 fps compared to `swayfx --native-egl` (which feels 60 fps) even after `cfb4ab0` and `c3c4a99`. Next step: capture `sway-vulkan -d > ~/log 2>&1` while moving cursor/scrolling to check whether `wlr_vk_renderer` is hitting `Implicit sync interop not supported, falling back to blocking` on the main thread or where per-frame time is spent.
+- **Open investigation (visual fluidity — confirmed sync fallback below)**: Despite 57–60 FPS in Quickshell `FrameAnimation` benchmarks and zero errors in logs, live `sway-vulkan` still feels ~20 fps compared to `swayfx --native-egl` (which feels 60 fps) even after `cfb4ab0` and `c3c4a99`. See the `2026-12-19` headless `sway-vulkan -d` probe below confirming `wlr_vk_renderer` falls back to blocking sync at startup.
+
+### 2026-12-19
+- **Confirmed `Implicit sync interop not supported, falling back to blocking` via headless `sway-vulkan -d` probe** (no DRM master, no `su`, no screen takeover):
+  ```bash
+  env -u LD_LIBRARY_PATH \
+    VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
+    vulkaninfo --summary
+  ```
+  ```text
+  WARNING: panvk is not a conformant Vulkan implementation, testing use only.
+  VK_KHR_external_fence_capabilities     : extension revision 1
+  VK_KHR_external_memory_capabilities    : extension revision 1
+  VK_KHR_external_semaphore_capabilities : extension revision 1
+  VK_KHR_wayland_surface                 : extension revision 6
+  VK_KHR_xcb_surface                     : extension revision 6
+  	apiVersion         = 1.3.363
+  	driverVersion      = 26.2.99
+  	deviceName         = Mali-G68 MC5
+  	driverName         = panvk
+  	driverInfo         = Mesa 26.3.0-devel (git-e8f941eb3f, p0175, 2026-12-08)
+  ```
+  Device extensions advertised by `vulkaninfo`:
+  ```text
+  	VK_EXT_external_memory_dma_buf                     : extension revision 1
+  	VK_EXT_image_drm_format_modifier                   : extension revision 2
+  	VK_KHR_external_fence_fd                           : extension revision 1
+  	VK_KHR_external_semaphore_fd                       : extension revision 1
+  	VK_KHR_synchronization2                            : extension revision 1
+  	VK_KHR_timeline_semaphore                          : extension revision 2
+  	synchronization2                                   = true
+  ```
+  Headless `sway-vulkan -d` startup probe (`WLR_BACKENDS=headless WLR_RENDERER=vulkan`):
+  ```bash
+  timeout 3 env -u LD_LIBRARY_PATH \
+    WLR_BACKENDS=headless \
+    WLR_RENDERER=vulkan \
+    WLR_HEADLESS_OUTPUTS=1 \
+    VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
+    XDG_RUNTIME_DIR="$PREFIX/tmp" \
+    ~/.local/sway-vulkan/bin/sway -d -c /dev/null
+  ```
+  ```text
+  00:00:00.041 [INFO] [wlr] [render/vulkan/vulkan.c:253] Vulkan device: 'Mali-G68 MC5'
+  00:00:00.041 [INFO] [wlr] [render/vulkan/vulkan.c:254]   Device type: 'integrated'
+  00:00:00.041 [INFO] [wlr] [render/vulkan/vulkan.c:255]   Supported API version: 1.3.363
+  00:00:00.041 [INFO] [wlr] [render/vulkan/vulkan.c:256]   Driver version: 26.2.99
+  00:00:00.042 [DEBUG] [wlr] [render/vulkan/vulkan.c:536] VkSemaphore is not exportable to a sync_file
+  00:00:00.042 [DEBUG] [wlr] [render/vulkan/vulkan.c:539] VkSemaphore is not importable from a sync_file
+  00:00:00.042 [DEBUG] [wlr] [render/vulkan/vulkan.c:544] DMA-BUF sync_file import/export not supported
+  00:00:00.042 [INFO] [wlr] [render/vulkan/vulkan.c:554] Implicit sync interop not supported, falling back to blocking
+  00:00:00.042 [DEBUG] [wlr] [render/vulkan/vulkan.c:568] Sampler YCbCr conversion supported
+  00:00:00.042 [DEBUG] [wlr] [render/vulkan/vulkan.c:589] Requesting a high-priority device queue
+  00:00:00.060 [DEBUG] [wlr] [render/vulkan/vulkan.c:626] Failed to obtain a high-priority device queue, falling back to regular queue priority
+  ```
+  DMA-BUF modifiers advertised as `✓ texture  ✓ render` include `LINEAR (0x0000000000000000)` and `BLOCK_SIZE=16x16` / `32x8` variants (e.g. `0x0800000000000041`, `0x0800000000000042`, `0x0800000000000061`, `0x0800000000000062`, `0x0800000000000341`, `0x0800000000000351`) on `R8`, `GR88`, `RG24`, `BG24`, `XR24`, etc.
+  - **Takeaway:** Although `panvk` advertises `VK_KHR_external_semaphore_fd` and `VK_KHR_external_fence_fd`, Valhall JM (`jm-v9`) rejects `sync_file` import/export, so `wlr_vk_renderer` immediately falls back to blocking sync from frame zero. Fixing this requires implementing `SYNC_FD` support inside `panvk-kbase-android`, not a `sway-vulkan` config change.
 
 ### Candidate Paths for Full Hardware-Fence 60/90 FPS (Keeping SurfaceFlinger)
 1. **Compositor → SurfaceFlinger (replace Termux:GUI socket hop):** Reuse the proven `ANativeWindow` Binder bridge pattern from `hyprland-android-native` (`HyprBridgeActivity` with `defaultFocusHighlightEnabled = false` and `Surface.setFrameRate(90f, ...)` for 90 Hz/60 Hz) to present via **`VK_KHR_android_surface`** (`vkQueuePresentKHR`) or **`ASurfaceTransaction_setBuffer(tx, sc, ahb, acquire_fence_fd)`**, letting SurfaceFlinger/HWComposer handle acquire/release fences in hardware without disabling SurfaceFlinger or taking DRM Master.
