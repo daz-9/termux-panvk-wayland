@@ -60,7 +60,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bison bzip2 cmake curl dpkg file flex git glslang-tools \
+            bison bzip2 ccache cmake curl dpkg file flex git glslang-tools \
             libclang-22-dev libclc-22-dev libdrm-dev libelf-dev libexpat1-dev \
             libllvmspirvlib-22-dev llvm-22-dev ninja-build patch patchelf \
             pkg-config python3-mako python3-pip python3-yaml \
@@ -143,9 +143,20 @@ jobs:
           ./scripts/build-android-deps.sh --api "${ANDROID_API}" --ndk "$NDK_DIR"
           ./scripts/prepare-x11-headers.sh work/android-deps-x11
 
+      - name: Restore ccache for Mesa PanVK
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: panvk-ccache-${{ env.PANVK_REF }}-${{ github.sha }}
+          restore-keys: |
+            panvk-ccache-${{ env.PANVK_REF }}-
+            panvk-ccache-
+
       - name: Cross-compile libvulkan_panfrost.so (android + x11 + wayland WSI)
         run: |
           cd /tmp/build-src/panvk
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_MAXSIZE="1G"
           NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export PATH="$PWD/build/host-tools/bin:$NDK_BIN:/usr/local/bin:$PATH"
 
@@ -160,10 +171,12 @@ jobs:
           TERMUX_PCDIR="${TERMUX_PREFIX}/lib/pkgconfig"
           TERMUX_SHARE_PCDIR="${TERMUX_PREFIX}/share/pkgconfig"
 
-          python3 - "$BDIR.cross.ini" "$DEPS_PCDIR" "$X11_PCDIR" "$TERMUX_PCDIR" "$TERMUX_SHARE_PCDIR" "${TERMUX_PREFIX}" "$PWD/work/android-deps-x11/include" <<'PY'
+          python3 - "$BDIR.cross.ini" "$DEPS_PCDIR" "$X11_PCDIR" "$TERMUX_PCDIR" "$TERMUX_SHARE_PCDIR" "${TERMUX_PREFIX}" "$PWD/work/android-deps-x11/include" "$CC_TRIPLE" <<'PY'
           import sys
-          p, d, x, tlib, tshare, tprefix, x11inc = sys.argv[1:8]
+          p, d, x, tlib, tshare, tprefix, x11inc, cc_triple = sys.argv[1:9]
           txt = open(p).read()
+          txt = txt.replace(f"c = '{cc_triple}'", f"c = ['ccache', '{cc_triple}']", 1)
+          txt = txt.replace(f"cpp = '{cc_triple}++'", f"cpp = ['ccache', '{cc_triple}++']", 1)
           if "[binaries]" in txt and "wayland-scanner" not in txt:
               txt = txt.replace("[binaries]", "[binaries]\nwayland-scanner = '/usr/local/bin/wayland-scanner'", 1)
           line = f"pkg_config_libdir = ['{d}', '{x}', '{tlib}', '{tshare}']\n"
@@ -203,6 +216,7 @@ jobs:
             -Dzstd=disabled
 
           ninja -j"$(nproc)" -C "$BDIR"
+          ccache -s || true
 
           SO="$(find "$BDIR" -name 'libvulkan_panfrost.so' | head -n1)"
           if [ -z "$SO" ]; then
