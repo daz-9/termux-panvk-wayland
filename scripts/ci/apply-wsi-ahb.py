@@ -23,20 +23,12 @@ def replace_once(path: Path, old: str, new: str, label: str) -> None:
 
 AHB_HELPERS = r"""
 #if defined(__ANDROID__)
+#include <fcntl.h>
 #include <dlfcn.h>
 #include <sys/socket.h>
 #include <android/hardware_buffer.h>
 #include "zwp-ahb-buffer-v1-client-protocol.h"
 #include "zwp-ahb-buffer-v1-protocol.c"
-
-#ifndef __NATIVE_HANDLE_H_
-typedef struct native_handle {
-   int version;
-   int numFds;
-   int numInts;
-   int data[0];
-} native_handle_t;
-#endif
 
 struct wsi_wl_ahb_api {
    void *lib;
@@ -258,7 +250,7 @@ wsi_wl_ahb_send_fence(struct wsi_wl_swapchain *chain,
 {
    struct wsi_wl_display *display = chain->wsi_wl_surface->display;
    const struct wsi_device *wsi = chain->base.wsi;
-   if (!display->wl_ahb || !wsi->GetSemaphoreFdKHR)
+   if (!display->wl_ahb || !wsi->GetSemaphoreFdKHR || !wsi->QueueSubmit2)
       return;
 
    if (image->ahb_fence_sem == VK_NULL_HANDLE) {
@@ -275,17 +267,25 @@ wsi_wl_ahb_send_fence(struct wsi_wl_swapchain *chain,
          return;
    }
 
+   PFN_vkGetDeviceQueue get_q = (PFN_vkGetDeviceQueue)dlsym(RTLD_DEFAULT, "vkGetDeviceQueue");
+   if (!get_q)
+      return;
    VkQueue queue = VK_NULL_HANDLE;
-   wsi->GetDeviceQueue(chain->base.device, queue_index, 0, &queue);
+   get_q(chain->base.device, queue_index, 0, &queue);
    if (queue == VK_NULL_HANDLE)
       return;
 
-   const VkSubmitInfo si = {
-      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-      .signalSemaphoreCount = 1,
-      .pSignalSemaphores = &image->ahb_fence_sem,
+   const VkSemaphoreSubmitInfo sig = {
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      .semaphore = image->ahb_fence_sem,
+      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
    };
-   if (wsi->QueueSubmit(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS)
+   const VkSubmitInfo2 si = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+      .signalSemaphoreInfoCount = 1,
+      .pSignalSemaphoreInfos = &sig,
+   };
+   if (wsi->QueueSubmit2(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS)
       return;
 
    const VkSemaphoreGetFdInfoKHR gfi = {
@@ -313,6 +313,7 @@ def main(mesa_dir: str) -> None:
         p,
         "struct wsi_wl_display {\n",
         "#if defined(__ANDROID__)\n"
+        "#include <fcntl.h>\n"
         "#include <dlfcn.h>\n"
         "#include <sys/socket.h>\n"
         "#include <android/hardware_buffer.h>\n"
