@@ -95,8 +95,24 @@ Installed `panvk-wayland-termux-aarch64.tar.gz` (`libvulkan_panfrost.so`, backup
    - Both `VkSemaphore is not exportable to a sync_file` and `VkSemaphore is not importable from a sync_file` are **gone**.
    - Line 544 (`DMA-BUF sync_file import/export not supported`) is the **Android 5.15 kernel** itself lacking `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (added in Linux `6.0`); it does not block explicit `sync_file` export to `SurfaceFlinger` / `ANativeWindow`.
 
-## 6. Next Steps
+## 6. Live A/B Result & `ANativeWindow*` + `ASurfaceTransaction` Backend
 
-1. **Replace `Termux:GUI` in `sway-vulkan` with `ANativeWindow*`** (`hyprland-android-native`'s 90 Hz Binder bridge + `VK_KHR_android_surface` / `ASurfaceTransaction_setBuffer`).
-2. **Wire `BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE`** on the JM import path so `vkQueueSubmit` waits on client `sync_file` FDs in the kernel instead of CPU `poll()`.
-3. **Minor polish in `kbase_kmod_jm_export_sync_file()`:** hold `atoms_lock` across the `KBASE_IOCTL_JOB_SUBMIT` call to close the microsecond 8-bit atom-ID reuse window between liveness check and submit.
+### A. Live `sway-vulkan` A/B test (`Termux:GUI` vs patched PanVK)
+- Swapped `$PREFIX/lib/libvulkan_panfrost.so` back and forth against the previous build (`libvulkan_panfrost.so.bak`): the new build gave noticeably better performance and near-instant startup (combined `jm-v9` `SYNC_FD` export + PR `#66` FD-leak fix + `jm-v7-wip` warm-up sleep disabled).
+
+### B. Replaced `Termux:GUI` with `ANativeWindow*` + `ASurfaceTransaction` (`CI runs 50896921055 → 50900073896`)
+- Reused `hyprland-android-native`'s `dev.hyprandroid.bridge` APK (`HyprBridgeActivity` + `HyprLauncher`) and `libhypr_android_bridge.so` **unchanged** (zero root, zero APK rebuild).
+- Added `patches/wlroots/android-src/` (`backend.c`, `output.c`, `input.c`, `meson.build`, headers) and `scripts/ci/apply-android-backend.py` (exact-anchor wiring for `wlroots` `android` backend + `shared_library('sway_android')`).
+- Added launcher `scripts/sway-vulkan-android` (`~/.local/bin/sway-vulkan-android`, supports `--hz 90` / `--hz 60`, `LD_LIBRARY_PATH` unset, `dbus-launch --exit-with-session`).
+- **Fixes discovered during live bring-up:**
+  1. **Garbled 8-block output (`e3d9292`, run `50897779271`):** `0009-android-ahb-allocator.patch` omitted CPU usage flags on `AHardwareBuffer_allocate()`, allowing Samsung Exynos gralloc4 to allocate compressed AFBC/SBWC while hardcoding `DRM_FORMAT_MOD_LINEAR`. Adding `AHARDWAREBUFFER_USAGE_CPU_READ_RARELY | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY` + `ASurfaceTransaction_setGeometry()` fixed rendering, colors, orientation, touch, and keyboard immediately.
+  2. **Occasional fast-recovering black flash on new surfaces / Quickshell menus (`c181514`, run `50900073896`):** `tgui_async_wait_fence()` returns an `eventfd`, not a `sync_file` FD; passing it directly to `ASurfaceTransaction_setBuffer()` let SurfaceFlinger scan out the `AHardwareBuffer` before PanVK finished rendering. Guarding with `SYNC_IOC_FILE_INFO` (passing real `sync_file` FDs through; `poll()`ing `eventfd` fallbacks and passing `-1`) resolved it. Also avoided tearing down `ASurfaceControl` on `SURFACE_CHANGED` (`35f39b7`), guarded `on_tx_complete` with `tx_cb_ctx`, and accepted `output_test()` cleanly.
+- **Verified working live:** correct colors, orientation, touch, keyboard, window/menu creation with no black flash.
+
+## 7. Optional Future Polish
+
+1. Export the real `mali-mali.timeline` `sync_file` FD directly inside `render/vulkan/renderer.c` (via `vkGetSemaphoreFdKHR`) for `ASurfaceTransaction_setBuffer`, removing the `eventfd` `poll()` fallback completely.
+2. Wire `BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE` on the JM import path so `vkQueueSubmit` waits on client `sync_file` FDs in the kernel instead of CPU `poll()`.
+3. Hold `atoms_lock` across `KBASE_IOCTL_JOB_SUBMIT` in `kbase_kmod_jm_export_sync_file()` to close the microsecond 8-bit atom-ID reuse window.
+4. Investigate the exit-time `SIGSEGV` in `wlr_seat_destroy` → `wl_list_insert` logged by `logcat -d -b crash` on teardown.
+5. Merge `feat/jm-v9-sync-fd` → `main` and remove temporary backups (`$PREFIX/lib/libvulkan_panfrost.so.{bak,new}`, `~/.local/sway-vulkan.tgui-bak`).

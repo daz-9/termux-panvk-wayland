@@ -31,6 +31,17 @@ Two environment rules apply when running PanVK on Android/Termux:
 
 ### Launching the Vulkan Compositor
 
+#### Native `ANativeWindow` + `ASurfaceTransaction` (recommended, 90 Hz / 60 Hz, zero `Termux:GUI`, zero root)
+
+Reuses `dev.hyprandroid.bridge` APK and `libhypr_android_bridge.so` from `hyprland-android-native` unchanged:
+
+```bash
+~/.local/bin/sway-vulkan-android          # 90 Hz (default)
+~/.local/bin/sway-vulkan-android --hz 60  # 60 Hz
+```
+
+#### Legacy `Termux:GUI` backend
+
 ```bash
 env -u LD_LIBRARY_PATH \
   VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
@@ -46,6 +57,10 @@ Add `output TGUI-1 transform flipped-180` to your Sway config for correct vertic
 > **Quickshell note:** Keep Quickshell on `QT_QUICK_BACKEND=software` (and unset `QSG_RHI_BACKEND`) when running on `sway-vulkan`. Qt6 creates a separate `QRhi` + swapchain per top-level `PanelWindow`, which balloons RSS to ~826 MB on Vulkan and causes 167–311 ms drawer toggle stalls; software rendering runs at ~57–60 FPS with ~148 MB RSS.
 
 ## Fixes & Notes Log
+
+### 2026-12-21 (`feat/jm-v9-sync-fd`)
+- **Valhall JM (`jm-v9`) `SYNC_FD` export (`CI run 50891722368`)**: Verified live on Exynos 1380 `mali_kbase 11.35` (`atom_stride=56`) that `KBASE_IOCTL_STREAM_CREATE` + `BASE_JD_REQ_SOFT_FENCE_TRIGGER` returns real kernel `mali-mali.timeline` `sync_file` FDs unprivileged. Added `scripts/ci/apply-jm-sync-fd.py`, backported PR `#66` (`patches/panvk/0002-kbase-close-imported-sync-files.patch`), and added `ccache` to `build-panvk-wayland.yml`. Confirmed `SYNC_FD` `features=0x3` (`EXPORTABLE | IMPORTABLE`) and live A/B performance + near-instant startup improvement.
+- **Direct `ANativeWindow*` + `ASurfaceTransaction` backend (`CI run 50900073896`)**: Added `patches/wlroots/android-src/`, `scripts/ci/apply-android-backend.py`, and `scripts/sway-vulkan-android` reusing `hyprland-android-native`'s `dev.hyprandroid.bridge` APK and `libhypr_android_bridge.so` unchanged. Fixed `LINEAR` `AHardwareBuffer` allocation (`0009-android-ahb-allocator.patch` CPU usage flags) and guarded `ASurfaceTransaction_setBuffer()` with `SYNC_IOC_FILE_INFO` so `eventfd` fallbacks are never passed as `sync_file` FDs. Verified working live (colors, orientation, touch, keyboard, menus/windows). See [docs/JM_V9_SYNC_FD.md](docs/JM_V9_SYNC_FD.md).
 
 ### 2026-12-10
 - **Termux:GUI output pacing & mailbox presentation (`cfb4ab0`)**: Updated `patches/wlroots/termuxgui-src/backend/termuxgui/output.c` to pace `TGUI_EVENT_FRAME_COMPLETE` to 1 frame in flight (`present_queue == 0`), drain excess `idle_queue` buffers, drop stale queued frames (mailbox semantics) in `present_queue_thread`, and fix an off-by-one `commit_seq` in `present_complete`.
