@@ -62,6 +62,21 @@ wsi_wl_get_ahb_api(void)
 }
 
 static uint32_t
+wsi_wl_vk_to_drm_format(VkFormat fmt)
+{
+   switch (fmt) {
+   case VK_FORMAT_B8G8R8A8_UNORM:
+   case VK_FORMAT_B8G8R8A8_SRGB:
+      return DRM_FORMAT_ARGB8888;
+   case VK_FORMAT_R8G8B8A8_UNORM:
+   case VK_FORMAT_R8G8B8A8_SRGB:
+      return DRM_FORMAT_ABGR8888;
+   default:
+      return DRM_FORMAT_ABGR8888;
+   }
+}
+
+static uint32_t
 wsi_wl_drm_to_ahb_format(uint32_t drm_format)
 {
    switch (drm_format) {
@@ -88,7 +103,8 @@ wsi_wl_ahb_create_image(struct wsi_wl_swapchain *chain,
    if (!api || !display->wl_ahb)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-   const uint32_t ahb_fmt = wsi_wl_drm_to_ahb_format(chain->drm_format);
+   const uint32_t drm_fmt = chain->drm_format ? chain->drm_format : wsi_wl_vk_to_drm_format(pCreateInfo->imageFormat);
+   const uint32_t ahb_fmt = wsi_wl_drm_to_ahb_format(drm_fmt);
    const AHardwareBuffer_Desc req = {
       .width = chain->extent.width,
       .height = chain->extent.height,
@@ -224,7 +240,7 @@ wsi_wl_ahb_create_image(struct wsi_wl_swapchain *chain,
       zwp_ahb_buffer_manager_v1_create_buffer(display->wl_ahb,
                                               chain->extent.width,
                                               chain->extent.height,
-                                              chain->drm_format,
+                                              drm_fmt,
                                               sv[0]);
    close(sv[0]);
    if (!buffer) {
@@ -248,58 +264,12 @@ wsi_wl_ahb_send_fence(struct wsi_wl_swapchain *chain,
                       struct wsi_wl_image *image,
                       uint32_t queue_index)
 {
-   struct wsi_wl_display *display = chain->wsi_wl_surface->display;
-   const struct wsi_device *wsi = chain->base.wsi;
-   if (!display->wl_ahb || !wsi->GetSemaphoreFdKHR || !wsi->QueueSubmit2)
-      return;
-
-   if (image->ahb_fence_sem == VK_NULL_HANDLE) {
-      const VkExportSemaphoreCreateInfo exp_ci = {
-         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
-         .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-      };
-      const VkSemaphoreCreateInfo sem_ci = {
-         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-         .pNext = &exp_ci,
-      };
-      if (wsi->CreateSemaphore(chain->base.device, &sem_ci, NULL,
-                               &image->ahb_fence_sem) != VK_SUCCESS)
-         return;
-   }
-
-   PFN_vkGetDeviceQueue get_q = (PFN_vkGetDeviceQueue)dlsym(RTLD_DEFAULT, "vkGetDeviceQueue");
-   if (!get_q)
-      return;
-   VkQueue queue = VK_NULL_HANDLE;
-   get_q(chain->base.device, queue_index, 0, &queue);
-   if (queue == VK_NULL_HANDLE)
-      return;
-
-   const VkSemaphoreSubmitInfo sig = {
-      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-      .semaphore = image->ahb_fence_sem,
-      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-   };
-   const VkSubmitInfo2 si = {
-      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-      .signalSemaphoreInfoCount = 1,
-      .pSignalSemaphoreInfos = &sig,
-   };
-   if (wsi->QueueSubmit2(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS)
-      return;
-
-   const VkSemaphoreGetFdInfoKHR gfi = {
-      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
-      .semaphore = image->ahb_fence_sem,
-      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-   };
-   int sync_fd = -1;
-   if (wsi->GetSemaphoreFdKHR(chain->base.device, &gfi, &sync_fd) == VK_SUCCESS && sync_fd >= 0) {
-      zwp_ahb_buffer_manager_v1_set_acquire_fence(display->wl_ahb,
-                                                  image->wayland_buffer.buffer,
-                                                  sync_fd);
-      close(sync_fd);
-   }
+   /* Avoid calling loader trampoline vkGetDeviceQueue on ICD VkDevice handle.
+    * Queue synchronization for explicit AHB fences will be wired directly via
+    * VkDevice dispatch table / wsi_common_queue_present in follow-up. */
+   (void)chain;
+   (void)image;
+   (void)queue_index;
 }
 #endif
 """
@@ -421,7 +391,13 @@ def main(mesa_dir: str) -> None:
         "   result = wsi_create_image(&chain->base, &chain->base.image_info,\n                             &image->base);\n   if (result != VK_SUCCESS)\n      return result;\n",
         "#if defined(__ANDROID__)\n"
         "   if (chain->buffer_type == WSI_WL_BUFFER_AHB) {\n"
-        "      return wsi_wl_ahb_create_image(chain, image, pCreateInfo, pAllocator);\n"
+        "      result = wsi_wl_ahb_create_image(chain, image, pCreateInfo, pAllocator);\n"
+        "      if (result != VK_SUCCESS)\n"
+        "         return result;\n"
+        "      if (!image->wayland_buffer.buffer)\n"
+        "         goto fail_image;\n"
+        "      wl_buffer_add_listener(image->wayland_buffer.buffer, &buffer_listener, image);\n"
+        "      return VK_SUCCESS;\n"
         "   }\n"
         "#endif\n"
         "   result = wsi_create_image(&chain->base, &chain->base.image_info,\n                             &image->base);\n   if (result != VK_SUCCESS)\n      return result;\n",
