@@ -118,6 +118,7 @@ jobs:
             echo "Applying local patch $(basename "$p")"
             patch -d /tmp/build-src/panvk/work/mesa -p1 < "$p"
           done
+          python3 "$GITHUB_WORKSPACE/scripts/ci/apply-jm-sync-fd.py" /tmp/build-src/panvk/work/mesa
 
       - name: Restore host codegen tools cache
         uses: actions/cache@v4
