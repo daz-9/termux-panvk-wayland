@@ -53,8 +53,12 @@ def main(mesa_dir: str) -> None:
     )
     replace_once(
         kc,
-        "   kbase_dev->kcpu.fence_fd = -1;\n",
         "   kbase_dev->kcpu.fence_fd = -1;\n"
+        "   simple_mtx_init(&kbase_dev->kcpu.lock, mtx_plain);\n"
+        "   simple_mtx_init(&kbase_dev->kcpu_export.lock, mtx_plain);\n",
+        "   kbase_dev->kcpu.fence_fd = -1;\n"
+        "   simple_mtx_init(&kbase_dev->kcpu.lock, mtx_plain);\n"
+        "   simple_mtx_init(&kbase_dev->kcpu_export.lock, mtx_plain);\n"
         "   kbase_dev->jm_stream_fd = -1;\n"
         "   simple_mtx_init(&kbase_dev->jm_stream_lock, mtx_plain);\n",
         "kbase_kmod_dev_create jm_stream init",
