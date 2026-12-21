@@ -397,20 +397,22 @@ def main(mesa_dir: str) -> None:
     )
 
     # 7. Select WSI_WL_BUFFER_AHB when compositor advertises wl_ahb without wl_dmabuf
+    # (runs unconditionally after if (wsi_device->sw) { ... } else { ... } because
+    # panvk-kbase sets wsi_device->sw = true when no DRM dmabuf global is present).
     replace_once(
         p,
-        "      buffer_type = WSI_WL_BUFFER_NATIVE;\n      image_params = &drm_image_params.base;\n",
+        "   result = wsi_swapchain_init(wsi_device, &chain->base, device,\n",
         "#if defined(__ANDROID__)\n"
-        "      if (wsi_wl_surface->display->wl_ahb && !wsi_wl_surface->display->wl_dmabuf && wsi_wl_get_ahb_api()) {\n"
-        "         buffer_type = WSI_WL_BUFFER_AHB;\n"
-        "      } else {\n"
-        "         buffer_type = WSI_WL_BUFFER_NATIVE;\n"
-        "      }\n"
-        "#else\n"
-        "      buffer_type = WSI_WL_BUFFER_NATIVE;\n"
+        "   if (wsi_wl_surface->display->wl_ahb && !wsi_wl_surface->display->wl_dmabuf && wsi_wl_get_ahb_api()) {\n"
+        "      buffer_type = WSI_WL_BUFFER_AHB;\n"
+        "      drm_image_params = (struct wsi_drm_image_params) {\n"
+        "         .base.image_type = WSI_IMAGE_TYPE_DRM,\n"
+        "      };\n"
+        "      image_params = &drm_image_params.base;\n"
+        "   }\n"
         "#endif\n"
-        "      image_params = &drm_image_params.base;\n",
-        "select WSI_WL_BUFFER_AHB",
+        "   result = wsi_swapchain_init(wsi_device, &chain->base, device,\n",
+        "select WSI_WL_BUFFER_AHB unconditionally",
     )
 
     # 8. Handle WSI_WL_BUFFER_AHB in wsi_wl_image_init
