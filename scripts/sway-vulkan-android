@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HZ=90
+SWAY_ARGS=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --hz)
+      HZ="$2"
+      shift 2
+      ;;
+    *)
+      SWAY_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+BRIDGE_APK="${HYPR_BRIDGE_APK:-$HOME/.local/hyprland/share/hyprland-android-bridge.apk}"
+BRIDGE_SO="${HYPR_BRIDGE_SO:-$HOME/.local/hyprland/lib/libhypr_android_bridge.so}"
+SWAY_SO="${SWAY_ANDROID_SO:-$HOME/.local/sway-vulkan/lib/libsway_android.so}"
+
+for f in "$BRIDGE_APK" "$BRIDGE_SO" "$SWAY_SO"; do
+  if [ ! -e "$f" ]; then
+    echo "[-] Missing required file: $f" >&2
+    exit 1
+  fi
+done
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$PREFIX/tmp}"
+export VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json"
+export WLR_RENDERER=vulkan
+export WLR_BACKENDS=android
+export HYPR_ANDROID_HZ="$HZ"
+export QT_QPA_PLATFORM=wayland
+export QT_QUICK_BACKEND=software
+unset QSG_RHI_BACKEND
+unset LD_LIBRARY_PATH
+
+LAUNCHER=(/system/bin/app_process / dev.hyprandroid.bridge.HyprLauncher "$BRIDGE_SO" "$SWAY_SO" "${SWAY_ARGS[@]}")
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+  CLASSPATH="$BRIDGE_APK" exec dbus-launch --exit-with-session "${LAUNCHER[@]}"
+fi
+CLASSPATH="$BRIDGE_APK" exec "${LAUNCHER[@]}"

@@ -8,6 +8,7 @@ on:
       - "patches/wlroots/**"
       - "patches/sway/**"
       - "scripts/ci/fetch-termux-sysroot.py"
+      - "scripts/ci/apply-android-backend.py"
     tags: ["v*"]
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "patches/wlroots/**"
       - "patches/sway/**"
       - "scripts/ci/fetch-termux-sysroot.py"
+      - "scripts/ci/apply-android-backend.py"
   release:
     types: [created]
   workflow_dispatch:
@@ -139,11 +141,13 @@ jobs:
           tar -xjf "/tmp/build-src/wlroots-${WLROOTS_VER}.tar.bz2" -C /tmp/build-src
           WLROOTS_SRC="/tmp/build-src/wlroots-${WLROOTS_VER}"
           cp -r patches/wlroots/termuxgui-src/* "$WLROOTS_SRC/"
+          cp -r patches/wlroots/android-src/* "$WLROOTS_SRC/"
           for p in patches/wlroots/*.patch; do
             [ -e "$p" ] || continue
             echo "Applying $(basename "$p")"
             patch -d "$WLROOTS_SRC" -p1 < "$p"
           done
+          python3 scripts/ci/apply-android-backend.py wlroots "$WLROOTS_SRC"
 
           meson setup "$WLROOTS_SRC/build" "$WLROOTS_SRC" \
             --cross-file /tmp/termux-aarch64.cross \
@@ -154,7 +158,7 @@ jobs:
             -Dexamples=false \
             -Dxwayland=enabled \
             -Dsession=disabled \
-            -Dbackends=x11,termuxgui \
+            -Dbackends=x11,termuxgui,android \
             -Drenderers=vulkan,gles2 \
             -Dc_args="-D__TERMUX__=1 -I${TERMUX_PREFIX}/include -Wno-alloca -Wno-strict-prototypes" \
             -Dc_link_args="-L${TERMUX_LOCAL}/lib -L${TERMUX_PREFIX}/lib -Wl,-rpath-link,${TERMUX_LOCAL}/lib -Wl,-rpath-link,${TERMUX_PREFIX}/lib -Wl,-rpath,${TERMUX_LOCAL}/lib -Wl,-rpath,${TERMUX_PREFIX}/lib"
@@ -171,6 +175,7 @@ jobs:
             echo "Applying $(basename "$p")"
             patch -d "$SWAY_SRC" -p1 < "$p"
           done
+          python3 scripts/ci/apply-android-backend.py sway "$SWAY_SRC"
 
           meson setup "$SWAY_SRC/build" "$SWAY_SRC" \
             --cross-file /tmp/termux-aarch64.cross \
@@ -184,11 +189,13 @@ jobs:
             -Ddefault-wallpaper=false \
             -Dc_args="-D__TERMUX__=1 -I${TERMUX_PREFIX}/include -Wno-alloca -Wno-deprecated-declarations -Wno-unused-function" \
             -Dc_link_args="-L${TERMUX_LOCAL}/lib -L${TERMUX_PREFIX}/lib -Wl,-rpath-link,${TERMUX_LOCAL}/lib -Wl,-rpath-link,${TERMUX_PREFIX}/lib -landroid-wordexp -Wl,-rpath,${TERMUX_LOCAL}/lib -Wl,-rpath,${TERMUX_PREFIX}/lib"
-          ninja -C "$SWAY_SRC/build" sway/sway swaymsg/swaymsg
+          ninja -C "$SWAY_SRC/build" sway/sway sway/libsway_android.so swaymsg/swaymsg
           install -m 0755 "$SWAY_SRC/build/sway/sway" "${TERMUX_LOCAL}/bin/sway"
+          install -m 0755 "$SWAY_SRC/build/sway/libsway_android.so" "${TERMUX_LOCAL}/lib/libsway_android.so"
           install -m 0755 "$SWAY_SRC/build/swaymsg/swaymsg" "${TERMUX_LOCAL}/bin/swaymsg"
-          patchelf --set-rpath "${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/bin/sway"
-          patchelf --set-rpath "${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/bin/swaymsg"
+          patchelf --set-rpath "${TERMUX_LOCAL}/sway-vulkan/lib:${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/bin/sway"
+          patchelf --set-rpath "${TERMUX_LOCAL}/sway-vulkan/lib:${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/lib/libsway_android.so"
+          patchelf --set-rpath "${TERMUX_LOCAL}/sway-vulkan/lib:${TERMUX_LOCAL}/lib:${TERMUX_PREFIX}/lib" "${TERMUX_LOCAL}/bin/swaymsg"
 
       - name: Verify ARM64 ELFs, Vulkan renderer, & package tarball
         run: |
@@ -204,6 +211,7 @@ jobs:
           tar -czf dist/sway-vulkan-termux-aarch64.tar.gz -C "${TERMUX_LOCAL}" \
             bin/sway \
             bin/swaymsg \
+            lib/libsway_android.so \
             lib/libwlroots-0.20.so \
             lib/pkgconfig/wlroots-0.20.pc \
             include/wlroots-0.20
