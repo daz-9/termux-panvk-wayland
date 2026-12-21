@@ -1,4 +1,4 @@
-if not 'android' in backends
+if 'android' not in backends
 	subdir_done()
 endif
 
