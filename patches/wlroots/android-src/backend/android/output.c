@@ -1,10 +1,23 @@
 #include <assert.h>
 #include <drm_fourcc.h>
+#include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+
+struct android_sync_file_info {
+	char name[32];
+	int32_t status;
+	uint32_t flags;
+	uint32_t num_fences;
+	uint32_t pad;
+	uint64_t sync_fence_info;
+};
+#define ANDROID_SYNC_IOC_FILE_INFO _IOWR('>', 4, struct android_sync_file_info)
 
 #include "backend/android.h"
 #include "render/drm_format_set.h"
@@ -86,22 +99,26 @@ static struct wlr_android_output *android_output_from_output(struct wlr_output *
 	return (struct wlr_android_output *)wlr_output;
 }
 
-static const uint32_t SUPPORTED_OUTPUT_STATE =
-	WLR_OUTPUT_STATE_BACKEND_OPTIONAL | WLR_OUTPUT_STATE_BUFFER |
-	WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE |
-	WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED |
-	WLR_OUTPUT_STATE_RENDER_FORMAT | WLR_OUTPUT_STATE_TRANSFORM |
-	WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_SUBPIXEL;
+struct tx_cb_ctx {
+	pthread_mutex_t lock;
+	bool alive;
+	int complete_fd;
+};
 
 static bool output_test(struct wlr_output *wlr_output, const struct wlr_output_state *state) {
 	(void)wlr_output;
-	return (state->committed & ~SUPPORTED_OUTPUT_STATE) == 0;
+	(void)state;
+	return true;
 }
 
 static void on_tx_complete(void *ctx, void *stats) {
 	(void)stats;
-	struct wlr_android_output *output = ctx;
-	eventfd_write(output->complete_fd, 1);
+	struct tx_cb_ctx *cb = ctx;
+	pthread_mutex_lock(&cb->lock);
+	if (cb->alive && cb->complete_fd >= 0) {
+		eventfd_write(cb->complete_fd, 1);
+	}
+	pthread_mutex_unlock(&cb->lock);
 }
 
 static int handle_tx_complete(int fd, uint32_t mask, void *data) {
@@ -157,6 +174,19 @@ static bool output_commit(struct wlr_output *wlr_output, const struct wlr_output
 	}
 
 	int fence_fd = wlr_android_buffer_take_acquire_fence(state->buffer);
+	/* SurfaceFlinger requires a real sync_file FD, never an eventfd. */
+	if (fence_fd >= 0) {
+		struct android_sync_file_info sfi = {0};
+		if (ioctl(fence_fd, ANDROID_SYNC_IOC_FILE_INFO, &sfi) != 0) {
+			struct pollfd pfd = { .fd = fence_fd, .events = POLLIN };
+			int pr;
+			do {
+				pr = poll(&pfd, 1, 1000);
+			} while (pr < 0 && errno == EINTR);
+			close(fence_fd);
+			fence_fd = -1;
+		}
+	}
 	struct wlr_android_sc_api *sc = &output->backend->sc;
 	void *tx = sc->tx_create();
 	if (!tx) {
@@ -184,6 +214,10 @@ static bool output_commit(struct wlr_output *wlr_output, const struct wlr_output
 		wlr_log(WLR_INFO, "android output: first commit buf=%dx%d out=%dx%d fence=%d",
 			state->buffer->width, state->buffer->height, dst.right, dst.bottom, fence_fd);
 	}
+	if (fence_fd < 0) {
+		wlr_log(WLR_DEBUG, "android output: commit without acquire fence (buf=%dx%d)",
+			state->buffer->width, state->buffer->height);
+	}
 
 	sc->tx_set_visibility(tx, output->surface_control, 1 /* SHOW */);
 	if (sc->tx_set_transparency) {
@@ -193,7 +227,7 @@ static bool output_commit(struct wlr_output *wlr_output, const struct wlr_output
 		sc->tx_set_geometry(tx, output->surface_control, &src, &dst, 0);
 	}
 	sc->tx_set_buffer(tx, output->surface_control, ahb, fence_fd);
-	sc->tx_set_on_complete(tx, output, on_tx_complete);
+	sc->tx_set_on_complete(tx, output->tx_ctx, on_tx_complete);
 	sc->tx_apply(tx);
 	sc->tx_delete(tx);
 	return true;
@@ -297,6 +331,15 @@ static void output_destroy(struct wlr_output *wlr_output) {
 	if (output->complete_source) {
 		wl_event_source_remove(output->complete_source);
 	}
+	if (output->tx_ctx) {
+		struct tx_cb_ctx *cb = output->tx_ctx;
+		pthread_mutex_lock(&cb->lock);
+		cb->alive = false;
+		cb->complete_fd = -1;
+		pthread_mutex_unlock(&cb->lock);
+		/* Intentionally leaked (24 bytes) so late Binder callbacks never UAF. */
+		output->tx_ctx = NULL;
+	}
 	if (output->complete_fd >= 0) {
 		close(output->complete_fd);
 	}
@@ -351,6 +394,11 @@ struct wlr_output *wlr_android_output_create(struct wlr_backend *wlr_backend) {
 	backend->pointer.output_name = strdup("ANDROID-1");
 
 	output->complete_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK | EFD_SEMAPHORE);
+	struct tx_cb_ctx *cb = calloc(1, sizeof(*cb));
+	pthread_mutex_init(&cb->lock, NULL);
+	cb->alive = true;
+	cb->complete_fd = output->complete_fd;
+	output->tx_ctx = cb;
 	output->complete_source = wl_event_loop_add_fd(
 		backend->loop, output->complete_fd, WL_EVENT_READABLE, handle_tx_complete, output);
 	output->frame_timer = wl_event_loop_add_timer(backend->loop, handle_frame_timer, output);

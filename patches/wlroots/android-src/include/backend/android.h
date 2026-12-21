@@ -110,6 +110,7 @@ struct wlr_android_output {
 	struct wlr_buffer *pending_buffer;
 
 	int complete_fd;
+	void *tx_ctx;
 	struct wl_event_source *complete_source;
 	struct wl_event_source *frame_timer;
 	bool frame_pending;
