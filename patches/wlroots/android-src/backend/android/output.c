@@ -171,9 +171,24 @@ static bool output_commit(struct wlr_output *wlr_output, const struct wlr_output
 	output->pending_buffer = state->buffer;
 	output->frame_pending = true;
 
+	struct {
+		int32_t left, top, right, bottom;
+	} src = { 0, 0, state->buffer->width, state->buffer->height },
+	  dst = { 0, 0, output->width > 0 ? output->width : state->buffer->width,
+	          output->height > 0 ? output->height : state->buffer->height };
+	static bool logged_first = false;
+	if (!logged_first) {
+		logged_first = true;
+		wlr_log(WLR_INFO, "android output: first commit buf=%dx%d out=%dx%d fence=%d",
+			state->buffer->width, state->buffer->height, dst.right, dst.bottom, fence_fd);
+	}
+
 	sc->tx_set_visibility(tx, output->surface_control, 1 /* SHOW */);
 	if (sc->tx_set_transparency) {
 		sc->tx_set_transparency(tx, output->surface_control, 2 /* OPAQUE */);
+	}
+	if (sc->tx_set_geometry) {
+		sc->tx_set_geometry(tx, output->surface_control, &src, &dst, 0);
 	}
 	sc->tx_set_buffer(tx, output->surface_control, ahb, fence_fd);
 	sc->tx_set_on_complete(tx, output, on_tx_complete);

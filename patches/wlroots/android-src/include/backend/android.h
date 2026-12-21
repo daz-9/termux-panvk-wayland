@@ -68,6 +68,7 @@ struct wlr_android_sc_api {
 	void (*tx_set_visibility)(void *tx, void *sc, int8_t visibility);
 	void (*tx_set_buffer)(void *tx, void *sc, void *ahb, int acquire_fence_fd);
 	void (*tx_set_transparency)(void *tx, void *sc, int8_t transparency);
+	void (*tx_set_geometry)(void *tx, void *sc, const void *src, const void *dst, int32_t transform);
 	void (*tx_set_frame_rate)(void *tx, void *sc, float frame_rate, int8_t compat);
 	void (*tx_set_on_complete)(void *tx, void *ctx, void (*cb)(void *ctx, void *stats));
 	void (*tx_apply)(void *tx);

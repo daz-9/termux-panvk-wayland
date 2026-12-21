@@ -41,6 +41,7 @@ static bool load_sc_api(struct wlr_android_sc_api *api) {
 	api->tx_set_visibility = dlsym(api->lib, "ASurfaceTransaction_setVisibility");
 	api->tx_set_buffer = dlsym(api->lib, "ASurfaceTransaction_setBuffer");
 	api->tx_set_transparency = dlsym(api->lib, "ASurfaceTransaction_setBufferTransparency");
+	api->tx_set_geometry = dlsym(api->lib, "ASurfaceTransaction_setGeometry");
 	api->tx_set_frame_rate = dlsym(api->lib, "ASurfaceTransaction_setFrameRate");
 	api->tx_set_on_complete = dlsym(api->lib, "ASurfaceTransaction_setOnComplete");
 	api->tx_apply = dlsym(api->lib, "ASurfaceTransaction_apply");
