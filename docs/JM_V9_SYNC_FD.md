@@ -29,9 +29,13 @@ This collapses compositor pipelining into CPU-blocking `vkWaitSemaphores` / `rea
   - `csf-v11/075`: KCPU queue `sync_file` export (CSF only).
   - `jm-v9/001`: JM job atom submission (`kbase_kmod_job_submit_dep`, `kbase_probe_atom_stride`, `atoms[]`).
   - `jm-v9/002`: Records pending JM atom numbers in `ks->targets[]` via `panvk_kbase_sync_set_pending(..., NULL)`.
-  - `PR #66` (`fix/kbase-imported-sync-file-leak`): closes imported `sync_file` FDs on payload retirement.
+  - **[PR #66](https://github.com/zenithblue-oss/panvk-kbase-android/pull/66)** (`panvk/kbase: close imported sync files on payload retirement`): Pulled into `patches/panvk/0002-kbase-close-imported-sync-files.patch` (`F_DUPFD_CLOEXEC` + prevents `anon_inode:sync_file` FD leaks). Related fix in `The412Banner/droiddeck-nonadreno-drivers` (`patches/panvk_kbase_sync_file_fd_leak.py`).
+  - **[PR #68](https://github.com/zenithblue-oss/panvk-kbase-android/pull/68)** (`Anbernic RG Cube / Mali-G57 v9 JM`): Confirmed JM still lacks `sync_file` export upstream (*"present waits on the CPU and returns no fence"*). Also carries useful optional `v9 JM` perf fixes (skipping per-submit external DMA-BUF cache clean via `PANVK_KBASE_IMPORT_SYNC_EXTERNAL=1`, uncached ION via `PANVK_KBASE_ION_UNCACHED`).
+  - **[Issue #48](https://github.com/zenithblue-oss/panvk-kbase-android/issues/48)**: `Termux:X11` DRI3 raw mode flicker from missing GPU→server sync (Pixel 8a / v11).
+  - **[Issue #71](https://github.com/zenithblue-oss/panvk-kbase-android/issues/71)** & **[Issue #32](https://github.com/zenithblue-oss/panvk-kbase-android/issues/32)**: `v9 JM` / Mali-G57 memory usage and leak reports.
   - `PANVK_KBASE_GPU_SEMAPHORE_WAITS`: CSF-only optimization.
 - **`Noysz/panvk-g99-jm` (FourFectVK)**: Async JM v9 submission using `kbase pre_dep`.
+- **Upstream Mesa (`gitlab.freedesktop.org/mesa/mesa`)**: No `mali_kbase` `sync_file` / `SYNC_FD` MRs (DRM `panfrost`/`panthor` only).
 - **Android vendor `libEGL.so`**: Already exposes `EGL_ANDROID_native_fence_sync` on the exact same `/dev/mali0` kbase driver.
 
 ## 3. On-Device Verification (Unprivileged Termux)
