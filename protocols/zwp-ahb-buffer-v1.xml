@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="zwp_ahb_buffer_v1">
+  <copyright>
+    Copyright (c) 2026 daz-9. Zero-copy Android AHardwareBuffer Wayland transport.
+    SPDX-License-Identifier: MIT
+  </copyright>
+
+  <interface name="zwp_ahb_buffer_manager_v1" version="1">
+    <description summary="create wl_buffers backed by Android AHardwareBuffer">
+      Allows Vulkan/GLES clients on Android (e.g. Mesa PanVK) to share
+      AHardwareBuffer images zero-copy with an Android vendor-EGL compositor
+      that lacks EGL_EXT_image_dma_buf_import, paired with real sync_file FDs
+      for GPU-to-GPU synchronization via EGL_ANDROID_native_fence_sync.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="create_buffer">
+      <description summary="wrap an AHardwareBuffer sent over socket_fd as a wl_buffer">
+        The client sends the AHardwareBuffer handle using
+        AHardwareBuffer_sendHandleToUnixSocket() on the peer end of socket_fd.
+        The compositor receives it with AHardwareBuffer_recvHandleFromUnixSocket(),
+        closes socket_fd, and imports it via eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID).
+      </description>
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="drm_format" type="uint"/>
+      <arg name="socket_fd" type="fd"/>
+    </request>
+
+    <request name="set_acquire_fence">
+      <description summary="attach a kernel sync_file acquire fence to a wl_buffer">
+        Passes ownership of a sync_file FD (e.g. exported by PanVK via
+        VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT). The compositor waits on
+        it on the GPU via eglWaitSyncKHR(EGL_SYNC_NATIVE_FENCE_ANDROID) before
+        sampling the buffer's EGLImage texture.
+      </description>
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+      <arg name="sync_fd" type="fd"/>
+    </request>
+  </interface>
+</protocol>

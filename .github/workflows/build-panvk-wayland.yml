@@ -119,6 +119,11 @@ jobs:
             patch -d /tmp/build-src/panvk/work/mesa -p1 < "$p"
           done
           python3 "$GITHUB_WORKSPACE/scripts/ci/apply-jm-sync-fd.py" /tmp/build-src/panvk/work/mesa
+          /usr/local/bin/wayland-scanner client-header "$GITHUB_WORKSPACE/protocols/zwp-ahb-buffer-v1.xml" \
+            /tmp/build-src/panvk/work/mesa/src/vulkan/wsi/zwp-ahb-buffer-v1-client-protocol.h
+          /usr/local/bin/wayland-scanner private-code "$GITHUB_WORKSPACE/protocols/zwp-ahb-buffer-v1.xml" \
+            /tmp/build-src/panvk/work/mesa/src/vulkan/wsi/zwp-ahb-buffer-v1-protocol.c
+          python3 "$GITHUB_WORKSPACE/scripts/ci/apply-wsi-ahb.py" /tmp/build-src/panvk/work/mesa
 
       - name: Restore host codegen tools cache
         uses: actions/cache@v4
