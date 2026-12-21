@@ -385,6 +385,26 @@ def main(mesa_dir: str) -> None:
         "select WSI_WL_BUFFER_AHB unconditionally",
     )
 
+    # 7b. Disable blit/explicit_sync on AHB swapchain (PanVK renders directly into AHB VkImage).
+    replace_once(
+        p,
+        "   result = wsi_swapchain_init(wsi_device, &chain->base, device,\n"
+        "                               pCreateInfo, image_params, pAllocator);\n"
+        "   if (result != VK_SUCCESS)\n"
+        "      goto fail;\n",
+        "   result = wsi_swapchain_init(wsi_device, &chain->base, device,\n"
+        "                               pCreateInfo, image_params, pAllocator);\n"
+        "   if (result != VK_SUCCESS)\n"
+        "      goto fail;\n"
+        "#if defined(__ANDROID__)\n"
+        "   if (buffer_type == WSI_WL_BUFFER_AHB) {\n"
+        "      chain->base.blit.type = WSI_SWAPCHAIN_NO_BLIT;\n"
+        "      chain->base.image_info.explicit_sync = false;\n"
+        "   }\n"
+        "#endif\n",
+        "disable blit and explicit_sync on AHB swapchain",
+    )
+
     # 8. Handle WSI_WL_BUFFER_AHB in wsi_wl_image_init
     replace_once(
         p,
