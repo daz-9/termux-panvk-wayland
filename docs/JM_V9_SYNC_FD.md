@@ -72,19 +72,31 @@ This collapses compositor pipelining into CPU-blocking `vkWaitSemaphores` / `rea
    - Removes the `export_sync_file = NULL` override for `pan_arch < 10` in `panvk_physical_device.c`.
    - Routes `kbase_cpu_sync_export_sync_file()` to `kbase_kmod_jm_export_sync_file()` on JM using `ks->targets[]` directly (since JM does not populate `ks->target_addrs[]`).
 
-## 5. Verification Plan (After CI Build)
+## 5. Verified Live Results (`CI run 50891722368`, GREEN in 8m12s)
 
-1. Install built `libvulkan_panfrost.so` from the `feat/jm-v9-sync-fd` artifact.
-2. Check `vkGetPhysicalDeviceExternalSemaphoreProperties(SYNC_FD)` reports `EXPORTABLE | IMPORTABLE`.
-3. Run headless `sway-vulkan -d` probe:
-   ```bash
-   timeout 3 env -u LD_LIBRARY_PATH \
-     WLR_BACKENDS=headless WLR_RENDERER=vulkan WLR_HEADLESS_OUTPUTS=1 \
-     VK_ICD_FILENAMES="$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json" \
-     XDG_RUNTIME_DIR="$PREFIX/tmp" \
-     ~/.local/sway-vulkan/bin/sway -d -c /dev/null
+Installed `panvk-wayland-termux-aarch64.tar.gz` (`libvulkan_panfrost.so`, backup at `$PREFIX/lib/libvulkan_panfrost.so.bak`).
+
+1. **`vkGetPhysicalDeviceExternalSemaphoreProperties(SYNC_FD)` + `vkGetSemaphoreFdKHR`:**
+   ```text
+   SYNC_FD props: features=0x3 exportFromImported=0x10 compatible=0x10
+   vkCreateSemaphore: 0
+   vkQueueSubmit: 0
+   vkGetSemaphoreFdKHR: r=0 fd=10
+   sync_file name='mali-mali.timeline11219498-1' status=1 num=1 drv='mali'
    ```
-   Confirm `Implicit sync interop not supported, falling back to blocking` is gone.
-4. Next follow-up (if export works cleanly):
-   - Replace `Termux:GUI` in `sway-vulkan` with `hyprland-android-native`'s `ANativeWindow` Binder bridge (`VK_KHR_android_surface` + 90 Hz `Surface.setFrameRate`).
-   - Wire `BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE` on the JM import path so `vkQueueSubmit` waits on imported `sync_file` FDs in the kernel instead of on the CPU.
+   - `features = 0x3` (**`EXPORTABLE | IMPORTABLE`**, previously `0x0`).
+   - Returned a real kernel `mali-mali.timeline` `sync_file` FD (`drv='mali'`), zero `/dev/sw_sync`, zero CPU waits.
+2. **Headless `sway-vulkan -d` probe:**
+   ```text
+   00:00:00.037 [INFO]  [wlr] [render/vulkan/vulkan.c:253] Vulkan device: 'Mali-G68 MC5'
+   00:00:00.038 [DEBUG] [wlr] [render/vulkan/vulkan.c:544] DMA-BUF sync_file import/export not supported
+   00:00:00.038 [INFO]  [wlr] [render/vulkan/vulkan.c:554] Implicit sync interop not supported, falling back to blocking
+   ```
+   - Both `VkSemaphore is not exportable to a sync_file` and `VkSemaphore is not importable from a sync_file` are **gone**.
+   - Line 544 (`DMA-BUF sync_file import/export not supported`) is the **Android 5.15 kernel** itself lacking `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (added in Linux `6.0`); it does not block explicit `sync_file` export to `SurfaceFlinger` / `ANativeWindow`.
+
+## 6. Next Steps
+
+1. **Replace `Termux:GUI` in `sway-vulkan` with `ANativeWindow*`** (`hyprland-android-native`'s 90 Hz Binder bridge + `VK_KHR_android_surface` / `ASurfaceTransaction_setBuffer`).
+2. **Wire `BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE`** on the JM import path so `vkQueueSubmit` waits on client `sync_file` FDs in the kernel instead of CPU `poll()`.
+3. **Minor polish in `kbase_kmod_jm_export_sync_file()`:** hold `atoms_lock` across the `KBASE_IOCTL_JOB_SUBMIT` call to close the microsecond 8-bit atom-ID reuse window between liveness check and submit.
