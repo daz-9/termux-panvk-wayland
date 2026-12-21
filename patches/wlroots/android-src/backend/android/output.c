@@ -89,7 +89,9 @@ static struct wlr_android_output *android_output_from_output(struct wlr_output *
 static const uint32_t SUPPORTED_OUTPUT_STATE =
 	WLR_OUTPUT_STATE_BACKEND_OPTIONAL | WLR_OUTPUT_STATE_BUFFER |
 	WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE |
-	WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED;
+	WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED |
+	WLR_OUTPUT_STATE_RENDER_FORMAT | WLR_OUTPUT_STATE_TRANSFORM |
+	WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_SUBPIXEL;
 
 static bool output_test(struct wlr_output *wlr_output, const struct wlr_output_state *state) {
 	(void)wlr_output;
@@ -222,10 +224,31 @@ void android_output_detach_window(struct wlr_android_output *output) {
 
 void android_output_attach_window(struct wlr_android_output *output,
 		ANativeWindow *window, int32_t width, int32_t height) {
-	android_output_detach_window(output);
 	if (!window) {
 		return;
 	}
+	/* Avoid tearing down ASurfaceControl on SURFACE_CHANGED for the same window. */
+	if (output->window == window && output->surface_control != NULL) {
+		output->backend->bridge.release_window(window);
+		if (width > 0) {
+			output->width = width;
+		}
+		if (height > 0) {
+			output->height = height;
+		}
+		if (output->width > 0 && output->height > 0) {
+			struct wlr_output_state state;
+			wlr_output_state_init(&state);
+			wlr_output_state_set_custom_mode(&state, output->width, output->height,
+				output->refresh_hz * 1000);
+			wlr_output_send_request_state(&output->wlr_output, &state);
+			wlr_output_state_finish(&state);
+		}
+		wl_event_source_timer_update(output->frame_timer, 1);
+		return;
+	}
+
+	android_output_detach_window(output);
 	output->window = window;
 	if (width > 0) {
 		output->width = width;
@@ -241,12 +264,12 @@ void android_output_attach_window(struct wlr_android_output *output,
 		return;
 	}
 
+	/* Do not SHOW until the first buffer is attached in output_commit(). */
 	if (sc->tx_set_frame_rate) {
 		void *tx = sc->tx_create();
 		if (tx) {
 			sc->tx_set_frame_rate(tx, output->surface_control,
 				(float)output->refresh_hz, 1 /* FIXED_SOURCE */);
-			sc->tx_set_visibility(tx, output->surface_control, 1 /* SHOW */);
 			sc->tx_apply(tx);
 			sc->tx_delete(tx);
 		}
