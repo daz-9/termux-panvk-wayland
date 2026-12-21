@@ -8,6 +8,7 @@
 
 #include "backend/android.h"
 #include "render/drm_format_set.h"
+#include <wlr/interfaces/wlr_output.h>
 #include "wlr/render/allocator.h"
 
 /* Small lock-protected table mapping wlr_buffer* -> acquire sync_file FD. */
