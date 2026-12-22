@@ -1,9 +1,9 @@
 # `zwp_ahb_buffer_v1` — Zero-Copy PanVK Vulkan → Vendor-EGL Hyprland
 
-Status: **Merged to `main` & verified live** (`vkcube --wsi wayland --c 120`, `rc=0`, live resize OK).  
+Status: **Merged to `main` & verified live** (`set_acquire_fence` verified on `feat/ahb-acquire-fence`, `vkcube --wsi wayland --c 120`, `rc=0`, live resize OK).  
 Branches merged:
 - `daz-9/hyprland-android-native` (`CI run 50906816736`)
-- `daz-9/termux-panvk-wayland` (`CI run 50913984664`)
+- `daz-9/termux-panvk-wayland` (`CI run 50913984664`, `set_acquire_fence` verified in `CI run 50970991878`)
 
 ## 1. Architecture
 
@@ -27,28 +27,24 @@ Instead, `zwp_ahb_buffer_v1` uses APIs both sides already support:
 
 ### Benchmarks (`hypr-android --headless`, `2560×1600`)
 - **`vkcube --wsi wayland --c 120`:**
-  - PanVK NEW (`zwp_ahb_buffer_manager_v1`): **5.341 s / 22.5 FPS** (`+23%`)
+  - PanVK NEW (`zwp_ahb_buffer_manager_v1` + `set_acquire_fence`): **5.201 s / 23.1 FPS** (`+26%`)
+  - PanVK NEW (`zwp_ahb_buffer_manager_v1`, no acquire fence): 5.341 s / 22.5 FPS (`+23%`)
   - PanVK OLD (`wl_shm` fallback): 6.547 s / 18.3 FPS
 - **Quickshell (`profile_hyprland_quickshell_gpu.py`, `hyprland-gpu.qml`, `widgets`):**
   - `software` (`wl_shm` partial damage): **55.8 FPS**, 17.9 ms avg, **72.2 MB RSS**, 24.4% CPU
   - `vulkan` (zero-copy AHB): 39.4 FPS, 25.4 ms avg, **341.7 MB RSS** *(down from ~464 MB on `wl_shm` Vulkan — **-122 MB RSS**!)*, 29.3% CPU
 - **Chromium note:** Termux's Chromium rejects Vulkan on Wayland (`wayland_surface_factory.cc:248`: `'--ozone-platform=wayland' is not compatible with Vulkan`).
 
-## 3. Plan for `set_acquire_fence` (Next Session, ~10 min)
+## 3. `set_acquire_fence` (Completed & Verified Live — `CI run 50970991878`)
 
-The **Hyprland server side is already complete and live** (`src/ahb/AHBBuffer.cpp` accepts `set_acquire_fence` and drains FDs on the GPU via `eglWaitSyncKHR` inside `CHyprOpenGLImpl::begin()`).
+Both sides are now live:
+- **Hyprland server (`src/ahb/AHBBuffer.cpp`):** accepts `set_acquire_fence` and drains FDs on the GPU via `eglCreateSyncKHR(EGL_SYNC_NATIVE_FENCE_ANDROID)` + `eglWaitSyncKHR` + `eglDestroySyncKHR` inside `CHyprOpenGLImpl::begin()`.
+- **PanVK client (`scripts/ci/apply-wsi-ahb.py`, branch `feat/ahb-acquire-fence`):**
+  1. Uses `VK_FROM_HANDLE(vk_device, vk_dev, chain->base.device)` → `vk_dev->dispatch_table.GetDeviceQueue(chain->base.device, queue_index, 0, &queue)` (avoiding `dlsym(RTLD_DEFAULT, "vkGetDeviceQueue")`).
+  2. Lazily creates one `SYNC_FD`-exportable `VkSemaphore` per swapchain image.
+  3. Calls `wsi->QueueSubmit2(queue, 1, &si, VK_NULL_HANDLE)` signaling that semaphore, exports the `mali-mali.timeline` `sync_file` FD via `wsi->GetSemaphoreFdKHR()`, sends it over `zwp_ahb_buffer_manager_v1_set_acquire_fence()`, and closes the FD.
 
-Only the **PanVK client side** (`scripts/ci/apply-wsi-ahb.py`) needs finishing:
-
-1. **Avoid `dlsym(RTLD_DEFAULT, "vkGetDeviceQueue")`:** That resolves to the Vulkan loader trampoline, which segfaults on an ICD `VkDevice` handle.
-2. **Pass the real `struct vk_queue *` (or `VkQueue`) cleanly:**
-   - Option A (cleanest): In `src/vulkan/wsi/wsi_common_private.h`, add `VkQueue wsi_queue` parameter (or store `chain->ahb_queue`) inside `wsi_common_queue_present()`, which already receives `struct vk_queue *queue`.
-   - Option B (minimal): In `wsi_wl_ahb_send_fence()`, cast `chain->base.device` (`struct vk_device *`) via `vk_device_from_handle()` (Mesa internal header `vk_device.h` is already in-tree!) and call `dev->dispatch_table.GetDeviceQueue(chain->base.device, queue_index, 0, &queue)`.
-3. **Signal & export the `mali-mali.timeline` `sync_file` FD:**
-   - Lazily create one `VkSemaphore` per swapchain image with `VkExportSemaphoreCreateInfo(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT)`.
-   - Call `wsi->QueueSubmit2(queue, 1, &si, VK_NULL_HANDLE)` signaling that semaphore.
-   - Call `wsi->GetSemaphoreFdKHR(chain->base.device, &gfi, &sync_fd)`.
-   - Call `zwp_ahb_buffer_manager_v1_set_acquire_fence(display->wl_ahb, image->wayland_buffer.buffer, sync_fd)` and `close(sync_fd)`.
-4. **Build & verify:**
-   - Trigger `build-panvk-wayland.yml` (~6 min with warm `ccache`).
-   - Run `WAYLAND_DEBUG=1 vkcube --wsi wayland --c 5` against `hypr-android --headless` and verify `-> zwp_ahb_buffer_manager_v1#*.set_acquire_fence(...)` fires on every frame with `VKCUBE_PIPESTATUS=0`.
+### Verification (`WAYLAND_DEBUG=1 vkcube --wsi wayland --c 5` on `hypr-android --headless`)
+- `zwp_ahb_buffer_manager_v1#36.set_acquire_fence(wl_buffer#39..41, fd 23)` fired on every presented frame before live resize (`2560×1600 → 2019×1251`).
+- `VKCUBE_PIPESTATUS=0`, zero protocol errors, zero `SIGSEGV`s.
+- `vkcube --wsi wayland --c 120`: **5.201 s / 23.1 FPS** (`rc=0`).
