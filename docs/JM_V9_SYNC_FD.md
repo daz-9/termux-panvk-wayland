@@ -111,8 +111,8 @@ Installed `panvk-wayland-termux-aarch64.tar.gz` (`libvulkan_panfrost.so`, backup
 
 ## 7. Optional Future Polish
 
-1. Export the real `mali-mali.timeline` `sync_file` FD directly inside `render/vulkan/renderer.c` (via `vkGetSemaphoreFdKHR`) for `ASurfaceTransaction_setBuffer`, removing the `eventfd` `poll()` fallback completely.
+1. ~~Export the real `mali-mali.timeline` `sync_file` FD directly inside `render/vulkan/renderer.c` (via `vkGetSemaphoreFdKHR`) for `ASurfaceTransaction_setBuffer`, removing the `eventfd` `poll()` fallback completely.~~ **In progress** on `feat/wlroots-android-sync-fd` (`android_export_sync_file()` in `scripts/ci/apply-android-backend.py`).
 2. Wire `BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE` on the JM import path so `vkQueueSubmit` waits on client `sync_file` FDs in the kernel instead of CPU `poll()`.
 3. Hold `atoms_lock` across `KBASE_IOCTL_JOB_SUBMIT` in `kbase_kmod_jm_export_sync_file()` to close the microsecond 8-bit atom-ID reuse window.
 4. Investigate the exit-time `SIGSEGV` in `wlr_seat_destroy` → `wl_list_insert` logged by `logcat -d -b crash` on teardown.
-5. Merge `feat/jm-v9-sync-fd` → `main` and remove temporary backups (`$PREFIX/lib/libvulkan_panfrost.so.{bak,new}`, `~/.local/sway-vulkan.tgui-bak`).
+5. Zero-copy `zwp_ahb_buffer_v1` + `set_acquire_fence` for vendor-EGL `hyprland-android-native` clients is **complete and merged** (`f6cb5cc`); see [ZWP_AHB_BUFFER_V1.md](ZWP_AHB_BUFFER_V1.md).
