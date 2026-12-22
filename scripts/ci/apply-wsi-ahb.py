@@ -264,12 +264,59 @@ wsi_wl_ahb_send_fence(struct wsi_wl_swapchain *chain,
                       struct wsi_wl_image *image,
                       uint32_t queue_index)
 {
-   /* Avoid calling loader trampoline vkGetDeviceQueue on ICD VkDevice handle.
-    * Queue synchronization for explicit AHB fences will be wired directly via
-    * VkDevice dispatch table / wsi_common_queue_present in follow-up. */
-   (void)chain;
-   (void)image;
-   (void)queue_index;
+   struct wsi_wl_display *display = chain->wsi_wl_surface->display;
+   const struct wsi_device *wsi = chain->base.wsi;
+   if (!display->wl_ahb || !wsi->GetSemaphoreFdKHR || !wsi->QueueSubmit2)
+      return;
+
+   if (image->ahb_fence_sem == VK_NULL_HANDLE) {
+      const VkExportSemaphoreCreateInfo exp_ci = {
+         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+         .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+      };
+      const VkSemaphoreCreateInfo sem_ci = {
+         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+         .pNext = &exp_ci,
+      };
+      if (wsi->CreateSemaphore(chain->base.device, &sem_ci, NULL,
+                               &image->ahb_fence_sem) != VK_SUCCESS)
+         return;
+   }
+
+   VK_FROM_HANDLE(vk_device, vk_dev, chain->base.device);
+   if (!vk_dev || !vk_dev->dispatch_table.GetDeviceQueue)
+      return;
+
+   VkQueue queue = VK_NULL_HANDLE;
+   vk_dev->dispatch_table.GetDeviceQueue(chain->base.device, queue_index, 0, &queue);
+   if (queue == VK_NULL_HANDLE)
+      return;
+
+   const VkSemaphoreSubmitInfo sig = {
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      .semaphore = image->ahb_fence_sem,
+      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+   };
+   const VkSubmitInfo2 si = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+      .signalSemaphoreInfoCount = 1,
+      .pSignalSemaphoreInfos = &sig,
+   };
+   if (wsi->QueueSubmit2(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS)
+      return;
+
+   const VkSemaphoreGetFdInfoKHR gfi = {
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+      .semaphore = image->ahb_fence_sem,
+      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+   };
+   int sync_fd = -1;
+   if (wsi->GetSemaphoreFdKHR(chain->base.device, &gfi, &sync_fd) == VK_SUCCESS && sync_fd >= 0) {
+      zwp_ahb_buffer_manager_v1_set_acquire_fence(display->wl_ahb,
+                                                  image->wayland_buffer.buffer,
+                                                  sync_fd);
+      close(sync_fd);
+   }
 }
 #endif
 """
