@@ -109,10 +109,20 @@ Installed `panvk-wayland-termux-aarch64.tar.gz` (`libvulkan_panfrost.so`, backup
   2. **Occasional fast-recovering black flash on new surfaces / Quickshell menus (`c181514`, run `50900073896`):** `tgui_async_wait_fence()` returns an `eventfd`, not a `sync_file` FD; passing it directly to `ASurfaceTransaction_setBuffer()` let SurfaceFlinger scan out the `AHardwareBuffer` before PanVK finished rendering. Guarding with `SYNC_IOC_FILE_INFO` (passing real `sync_file` FDs through; `poll()`ing `eventfd` fallbacks and passing `-1`) resolved it. Also avoided tearing down `ASurfaceControl` on `SURFACE_CHANGED` (`35f39b7`), guarded `on_tx_complete` with `tx_cb_ctx`, and accepted `output_test()` cleanly.
 - **Verified working live:** correct colors, orientation, touch, keyboard, window/menu creation with no black flash.
 
-## 7. Optional Future Polish
+## 7. Completed & Remaining Optional Polish
 
-1. ~~Export the real `mali-mali.timeline` `sync_file` FD directly inside `render/vulkan/renderer.c` (via `vkGetSemaphoreFdKHR`) for `ASurfaceTransaction_setBuffer`, removing the `eventfd` `poll()` fallback completely.~~ **Complete & verified live** (`CI run 50972850280`, `android_export_sync_file()` in `scripts/ci/apply-android-backend.py`).
-2. Wire `BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE` on the JM import path so `vkQueueSubmit` waits on client `sync_file` FDs in the kernel instead of CPU `poll()`.
-3. Hold `atoms_lock` across `KBASE_IOCTL_JOB_SUBMIT` in `kbase_kmod_jm_export_sync_file()` to close the microsecond 8-bit atom-ID reuse window.
-4. Investigate the exit-time `SIGSEGV` in `wlr_seat_destroy` → `wl_list_insert` logged by `logcat -d -b crash` on teardown.
-5. Zero-copy `zwp_ahb_buffer_v1` + `set_acquire_fence` for vendor-EGL `hyprland-android-native` clients is **complete and merged** (`f6cb5cc`); see [ZWP_AHB_BUFFER_V1.md](ZWP_AHB_BUFFER_V1.md).
+### Completed (`main` at `b4f038a`)
+- Direct `mali-mali.timeline` `sync_file` FD export inside `render/vulkan/renderer.c` (`android_export_sync_file()` in `scripts/ci/apply-android-backend.py`, `CI run 50972850280`) — removes the `eventfd` `poll()` fallback on `sway-vulkan-android`.
+- Zero-copy `zwp_ahb_buffer_v1` + `set_acquire_fence` for vendor-EGL `hyprland-android-native` clients (`f6cb5cc`, `CI runs 50906816736 / 50913984664 / 50970991878`, `vkcube --wsi wayland --c 120`: **`5.201 s / 23.1 FPS`**, `+26%` over `wl_shm` `18.3 FPS`); see [ZWP_AHB_BUFFER_V1.md](ZWP_AHB_BUFFER_V1.md).
+- Stale merged branches (`feat/jm-v9-sync-fd`, `feat/ahb-zero-copy-vulkan`, `feat/ahb-acquire-fence`, `feat/wlroots-android-sync-fd`) cleaned up locally and remotely.
+
+### Remaining Optional Items (Non-Blocking, Diminishing Returns)
+1. **Exit-time `SIGSEGV` in `sway-vulkan-android`** (`wlr_seat_destroy` → `wl_list_insert` in `logcat -d -b crash`)
+   - *Difficulty:* Easy–Medium (~15–30 min, ~1m15s `wlroots` CI build). Likely an unremoved `wl_listener` or teardown-order issue in `patches/wlroots/android-src/backend/android/{input.c,backend.c}`.
+   - *Why it matters:* Cosmetic (exit-only), but fixing it avoids Android crash tombstones, guarantees clean socket/bridge teardown for the next launch, and rules out a latent use-after-free on runtime input-device destroy.
+2. **`panvk` `atoms_lock` race window in `kbase_kmod_jm_export_sync_file()`**
+   - *Difficulty:* Easy (~10 min edit + ~8 min PanVK CI build). Inspect `kbase_atom_alloc()` first to avoid double-locking `atoms_lock`, then hold the lock across `KBASE_IOCTL_JOB_SUBMIT`.
+   - *Why it matters:* Defensive correctness hygiene — closes a microsecond 8-bit atom-ID reuse window under heavy multi-threaded submission + concurrent fence export.
+3. **`panvk` JM `sync_file` import (`BASE_JD_REQ_SOFT_FENCE_WAIT` + `KBASE_IOCTL_FENCE_VALIDATE`)**
+   - *Difficulty:* Medium (~30–60 min + 1–2 PanVK CI builds at ~8 min each). Mirror of `SOFT_FENCE_TRIGGER`: validate FD, submit `SOFT_FENCE_WAIT` atom, and chain the next JM GPU job's `pre_dep[]` onto it.
+   - *Why it matters:* The only item with runtime perf upside — moves foreign `sync_file` waits out of CPU `poll()` into `mali_kbase`, keeping the pipeline fuller for heavy games/media/multi-process workloads.
