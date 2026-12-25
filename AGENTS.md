@@ -121,6 +121,9 @@ All five GitHub Actions bring-up runs (`48130971459` → `48139331730`) converge
 - Rollback copy of the previous install: `~/.local/sway-vulkan.bak`.
 
 ### 7.2 Performance diagnosis (Mali-G68 MC5, PanVK kbase)
+> [!NOTE]
+> **Resolved on 2026-12-21 / 2026-12-22:** Valhall JM (`jm-v9`) `SYNC_FD` export (`KBASE_IOCTL_STREAM_CREATE` + `BASE_JD_REQ_SOFT_FENCE_TRIGGER`, `features=0x3`), the direct `ANativeWindow` + `ASurfaceTransaction` `sway-vulkan-android` backend, and zero-copy `zwp_ahb_buffer_v1` + `set_acquire_fence` are now merged to `main` and verified live. See [docs/JM_V9_SYNC_FD.md](docs/JM_V9_SYNC_FD.md) and [docs/ZWP_AHB_BUFFER_V1.md](docs/ZWP_AHB_BUFFER_V1.md). The historical diagnosis below is retained for context.
+
 - Log: `VkSemaphore is not exportable/importable to a sync_file` -> `Implicit sync interop not supported, falling back to blocking`.
 - Root cause: the fork `zenithblue-oss/panvk-kbase-android` has SYNC_FD export only for **CSF** GPUs (`csf-v11/075`, KCPU-queue based). The G68 is **Valhall JM (arch 9)**; `patches/jm-v9/` (31 patches) has no sync_file export. `VK_KHR_external_semaphore_fd` is advertised but SYNC_FD is not usable.
 - Consequence: `vulkan_sync_render_pass_release()` called `vkWaitSemaphores` on the sway main thread after every render pass.
